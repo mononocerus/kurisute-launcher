@@ -112,14 +112,20 @@ class CacheManager {
     return {
       partitionDir: partDir,
       httpCacheDir: path.join(partDir, 'Cache'),
-      indexedDbDir: path.join(partDir, 'IndexedDB')
+      webStorageDir: path.join(partDir, 'WebStorage'),
+      indexedDbDir: path.join(partDir, 'IndexedDB'),
+      gpuCacheDir: path.join(partDir, 'GPUCache'),
+      patchedBundlesDir: path.join(this.userDataPath, 'patched-bundles')
     };
   }
 
   getStats() {
     const dirs = this.getCacheDirs();
     const httpStats = calcDirStats(dirs.httpCacheDir);
+    const webStorageStats = calcDirStats(dirs.webStorageDir);
     const idbStats = calcDirStats(dirs.indexedDbDir);
+    const gpuStats = calcDirStats(dirs.gpuCacheDir);
+    const patchedStats = calcDirStats(dirs.patchedBundlesDir);
     const cacheCfg = this.configStore.get().cache;
     const maxSizeGB = Math.max(2, Math.min(10, Number(cacheCfg.maxSizeGB) || 6));
     return {
@@ -129,8 +135,9 @@ class CacheManager {
       maxSizeBytes: maxSizeGB * 1024 * 1024 * 1024,
       httpCacheBytes: httpStats.bytes,
       httpCacheFiles: httpStats.files,
-      indexedDbBytes: idbStats.bytes,
-      totalDiskBytes: httpStats.bytes + idbStats.bytes,
+      indexedDbBytes: webStorageStats.bytes + idbStats.bytes,
+      patchedBundlesBytes: patchedStats.bytes,
+      totalDiskBytes: httpStats.bytes + webStorageStats.bytes + idbStats.bytes + gpuStats.bytes + patchedStats.bytes,
       sessionHits: this.sessionHits,
       sessionMisses: this.sessionMisses,
       sessionSavedBytes: this.sessionSavedBytes,

@@ -18,7 +18,10 @@ const PATCH_FILES = [
   'services/cache-manager.js',
   'services/config-store.js',
   'services/translator.js',
-  'services/localization-patcher.js'
+  'services/localization-patcher.js',
+  'assets/zh-missing-dict.json',
+  'assets/en-ui-dict.json',
+  'assets/name-glossary.json'
 ];
 
 const filesMap = {};

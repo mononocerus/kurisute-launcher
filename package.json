@@ -1,6 +1,6 @@
 {
   "name": "kurisute-launcher",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Enhanced Windows desktop launcher for DMM クリステの遺宝X (Kurisute no Ihou X) — borderless 16:9 view, auto-disconnect login proxy, built-in CN font fix, English UI & F8/F7 screen translator (Beta), portable cache, and FPS power-saving.",
   "main": "src/main.js",
   "author": "mononocerus",
