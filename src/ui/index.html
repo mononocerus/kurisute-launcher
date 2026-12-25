@@ -15,6 +15,7 @@
         <span id="proxy-pill-text">初始化中...</span>
       </button>
       <button id="btn-eco-pill" class="pill pill-eco">⚡ -- FPS</button>
+      <span id="speed-pill" class="pill pill-speed" title="实时下载速度">↓ 0 KB/s</span>
       <button id="btn-update-pill" class="pill pill-update hidden">⬆️ v1.x</button>
     </div>
 
@@ -52,6 +53,24 @@
           <input type="checkbox" id="chk-bypass-game" />
           <span data-i18n="proxyBypassGame">登录阶段即分流：游戏静态资源直连，省机场流量</span>
         </label>
+      </div>
+
+      <div class="card">
+        <div class="row-between">
+          <label class="field-label" style="margin:0;" data-i18n="proxyTrafficTitle">机场流量统计</label>
+          <button id="btn-reset-proxy-traffic" class="secondary-btn" style="padding:2px 8px;font-size:11px;" data-i18n="btnResetTraffic">清零累计</button>
+        </div>
+        <div class="stats-grid mt8" style="grid-template-columns:1fr 1fr;">
+          <div class="stat-item">
+            <span class="stat-val" id="proxy-traffic-session">0 KB</span>
+            <span class="stat-lbl" data-i18n="lblTrafficSession">本次代理流量</span>
+          </div>
+          <div class="stat-item">
+            <span class="stat-val" id="proxy-traffic-total">0 KB</span>
+            <span class="stat-lbl" data-i18n="lblTrafficTotal">累计代理流量</span>
+          </div>
+        </div>
+        <div id="proxy-traffic-detail" class="hint">本次 ↑ 0 KB · ↓ 0 KB（游戏大资源已分流直连）</div>
       </div>
 
       <div id="mihomo-section" class="card">
@@ -199,7 +218,7 @@
       <div class="card">
         <div class="row-between">
           <label class="field-label" style="margin:0;" data-i18n="updaterTitle">软件版本与 GitHub 更新</label>
-          <span id="updater-ver-badge" class="badge">v1.1.2</span>
+          <span id="updater-ver-badge" class="badge">v1.1.3</span>
         </div>
         <div id="updater-status-text" class="hint">-</div>
         <div class="btn-row mt8">

@@ -102,6 +102,16 @@ button.pill:hover {
   background: #0c2a3d;
   color: #7dd3fc;
 }
+.pill-speed {
+  font-variant-numeric: tabular-nums;
+  min-width: 78px;
+  justify-content: center;
+}
+.pill-speed.active {
+  border-color: #0e7490;
+  background: #0c2733;
+  color: #67e8f9;
+}
 .pill-update {
   border-color: #d97706;
   background: #3b260b;

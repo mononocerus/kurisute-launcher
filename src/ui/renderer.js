@@ -27,6 +27,31 @@ function fmtMB(bytes) {
   return (Number(bytes || 0) / (1024 * 1024)).toFixed(1) + ' MB';
 }
 
+function fmtBytes(bytes) {
+  const b = Math.max(0, Number(bytes || 0));
+  if (b < 1024) return `${Math.round(b)} B`;
+  if (b < 1024 * 1024) return `${(b / 1024).toFixed(b < 10240 ? 1 : 0)} KB`;
+  if (b < 1024 * 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(2)} MB`;
+  return `${(b / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+function fmtSpeed(bps) {
+  const v = Math.max(0, Number(bps || 0));
+  if (v < 1024 * 1024) return `↓ ${Math.round(v / 1024)} KB/s`;
+  return `↓ ${(v / (1024 * 1024)).toFixed(2)} MB/s`;
+}
+
+function renderDownloadSpeed() {
+  const el = $('speed-pill');
+  if (!el) return;
+  const cacheBps = (appState && appState.cache && Number(appState.cache.downloadSpeedBps)) || 0;
+  const proxyBps = (appState && appState.proxy && appState.proxy.traffic && Number(appState.proxy.traffic.liveDownBps)) || 0;
+  const bps = Math.max(cacheBps, proxyBps);
+  el.textContent = fmtSpeed(bps);
+  el.classList.toggle('active', bps >= 1024);
+  el.title = T().speedPillTip || '';
+}
+
 function applyStaticI18n() {
   const dict = T();
   document.title = dict.appTitle;
@@ -89,6 +114,18 @@ function renderProxyStatus(status) {
 
   $('proxy-error').textContent = status.lastError || '';
   $('proxy-logs').textContent = (status.logs || []).join('\n');
+
+  if (status.traffic) {
+    if ($('proxy-traffic-session')) $('proxy-traffic-session').textContent = fmtBytes(status.traffic.sessionTotal);
+    if ($('proxy-traffic-total')) $('proxy-traffic-total').textContent = fmtBytes(status.traffic.totalAll);
+    if ($('proxy-traffic-detail')) {
+      $('proxy-traffic-detail').textContent = dict.proxyTrafficDetail(
+        fmtBytes(status.traffic.sessionUp),
+        fmtBytes(status.traffic.sessionDown)
+      );
+    }
+  }
+  renderDownloadSpeed();
 }
 
 function renderUiState(ui) {
@@ -183,6 +220,7 @@ function renderCacheCompact(stats) {
   if ($('cache-usage-text')) {
     $('cache-usage-text').textContent = dict.cacheUsage(fmtMB(totalBytes), maxGB);
   }
+  renderDownloadSpeed();
 }
 
 function renderUpdaterState(u) {
@@ -195,7 +233,7 @@ function renderUpdaterState(u) {
   const btnExe = $('btn-download-exe');
   const btnCheck = $('btn-check-update');
 
-  if (badge) badge.textContent = `v${u.currentVersion || '1.1.2'}`;
+  if (badge) badge.textContent = `v${u.currentVersion || '1.1.3'}`;
   if (btnCheck) btnCheck.disabled = !!u.checking || !!u.applying;
 
   if (u.hasUpdate) {
@@ -219,7 +257,7 @@ function renderUpdaterState(u) {
       txt.textContent = dict.updaterErr(u.error);
       txt.style.color = '#fca5a5';
     } else {
-      txt.textContent = dict.updaterLatest(u.currentVersion || '1.1.2');
+      txt.textContent = dict.updaterLatest(u.currentVersion || '1.1.3');
       txt.style.color = '#86efac';
     }
   }
@@ -396,6 +434,16 @@ async function init() {
   $('chk-bypass-game').addEventListener('change', (e) => {
     api.updateProxySettings({ bypassGameDomainDuringLogin: e.target.checked });
   });
+  if ($('btn-reset-proxy-traffic')) {
+    $('btn-reset-proxy-traffic').addEventListener('click', async () => {
+      const res = await api.updateProxySettings({ trafficStats: { uploadBytes: 0, downloadBytes: 0 } });
+      if (res && res.status) {
+        appState.proxy = res.status;
+        renderProxyStatus(res.status);
+      }
+      showToast(T().toastTrafficReset);
+    });
+  }
   $('btn-fetch-sub').addEventListener('click', async () => {
     const url = $('input-sub-url').value.trim();
     if (!url) return;

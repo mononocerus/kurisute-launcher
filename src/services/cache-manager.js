@@ -42,6 +42,21 @@ class CacheManager {
     this.sessionSavedBytes = 0;
     this.sessionDownloadedBytes = 0;
     this._lastEmitAt = 0;
+    this._speedSamples = [];
+    this._speedTimer = null;
+    this._lastSpeedBps = 0;
+  }
+
+  _calcDownloadSpeedBps(now = Date.now()) {
+    const cutoff = now - 2500;
+    while (this._speedSamples.length > 0 && this._speedSamples[0].ts < cutoff) {
+      this._speedSamples.shift();
+    }
+    let sum = 0;
+    for (let i = 0; i < this._speedSamples.length; i++) {
+      sum += this._speedSamples[i].bytes;
+    }
+    return Math.round(sum / 2.5);
   }
 
   attachSession(gameSession) {
@@ -77,9 +92,9 @@ class CacheManager {
       }
     );
 
-    // 2. Track cache hits vs network downloads for user visibility
+    // 2. Track cache hits vs network downloads & rolling live download speed
     gameSession.webRequest.onCompleted(
-      { urls: GAME_ASSET_URLS },
+      { urls: ['https://*/*', 'http://*/*'] },
       (details) => {
         if (details.statusCode !== 200) return;
         let len = 0;
@@ -91,20 +106,36 @@ class CacheManager {
             }
           }
         }
-        if (details.fromCache) {
-          this.sessionHits++;
-          this.sessionSavedBytes += len;
-        } else {
-          this.sessionMisses++;
-          this.sessionDownloadedBytes += len;
+        const url = details.url || '';
+        const isGameAsset = url.startsWith('https://d1yl2keu90rg3.cloudfront.net/') || url.startsWith('https://games.mofushippo.com/');
+        if (isGameAsset) {
+          if (details.fromCache) {
+            this.sessionHits++;
+            this.sessionSavedBytes += len;
+          } else {
+            this.sessionMisses++;
+            this.sessionDownloadedBytes += len;
+          }
+        }
+        if (!details.fromCache && len > 0) {
+          this._speedSamples.push({ ts: Date.now(), bytes: len });
         }
         const now = Date.now();
-        if (now - this._lastEmitAt > 1200) {
+        if (now - this._lastEmitAt > 1000) {
           this._lastEmitAt = now;
           this.onStatsChange(this.getStats());
         }
       }
     );
+
+    if (this._speedTimer) clearInterval(this._speedTimer);
+    this._speedTimer = setInterval(() => {
+      const bps = this._calcDownloadSpeedBps();
+      if (bps > 0 || this._lastSpeedBps > 0) {
+        this._lastSpeedBps = bps;
+        this.onStatsChange(this.getStats());
+      }
+    }, 1000);
   }
 
   getCacheDirs() {
@@ -142,6 +173,7 @@ class CacheManager {
       sessionMisses: this.sessionMisses,
       sessionSavedBytes: this.sessionSavedBytes,
       sessionDownloadedBytes: this.sessionDownloadedBytes,
+      downloadSpeedBps: this._calcDownloadSpeedBps(),
       dataDir: this.userDataPath,
       cacheDir: dirs.partitionDir
     };

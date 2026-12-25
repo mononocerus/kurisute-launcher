@@ -12,7 +12,11 @@ const DEFAULT_CONFIG = {
     selectedNode: '',
     nodes: [],
     rawProxies: [],
-    lastSubUpdatedAt: null
+    lastSubUpdatedAt: null,
+    trafficStats: {
+      uploadBytes: 0,
+      downloadBytes: 0
+    }
   },
   display: {
     borderless: true,

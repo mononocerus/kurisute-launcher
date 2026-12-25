@@ -76,6 +76,17 @@ class ProxyManager {
     this.lastError = '';
     this.mihomoRunning = false;
     this.logs = [];
+
+    // Proxy traffic stats (polled from Mihomo /connections)
+    this.trafficTimer = null;
+    this.lastRunUp = 0;
+    this.lastRunDown = 0;
+    this.lastPollAt = 0;
+    this.sessionUp = 0;
+    this.sessionDown = 0;
+    this._unsavedUp = 0;
+    this._unsavedDown = 0;
+    this.liveProxyDownBps = 0;
   }
 
   attachSession(gameSession) {
@@ -91,6 +102,10 @@ class ProxyManager {
 
   getStatus() {
     const cfg = this.configStore.get().proxy;
+    const savedUp = Number((cfg.trafficStats && cfg.trafficStats.uploadBytes) || 0);
+    const savedDown = Number((cfg.trafficStats && cfg.trafficStats.downloadBytes) || 0);
+    const totalUp = savedUp + this._unsavedUp;
+    const totalDown = savedDown + this._unsavedDown;
     return {
       mode: cfg.mode,
       phase: this.phase,
@@ -102,9 +117,68 @@ class ProxyManager {
       autoDisconnectInGame: cfg.autoDisconnectInGame,
       bypassGameDomainDuringLogin: cfg.bypassGameDomainDuringLogin,
       externalEndpoint: `${cfg.externalProtocol}://${cfg.externalHost}:${cfg.externalPort}`,
+      traffic: {
+        sessionUp: this.sessionUp,
+        sessionDown: this.sessionDown,
+        sessionTotal: this.sessionUp + this.sessionDown,
+        totalUp,
+        totalDown,
+        totalAll: totalUp + totalDown,
+        liveDownBps: this.liveProxyDownBps
+      },
       lastError: this.lastError,
       logs: this.logs.slice(-20)
     };
+  }
+
+  _flushTrafficToStore() {
+    if (this._unsavedUp === 0 && this._unsavedDown === 0) return;
+    const cfg = this.configStore.get().proxy;
+    const savedUp = Number((cfg.trafficStats && cfg.trafficStats.uploadBytes) || 0);
+    const savedDown = Number((cfg.trafficStats && cfg.trafficStats.downloadBytes) || 0);
+    const addUp = this._unsavedUp;
+    const addDown = this._unsavedDown;
+    this._unsavedUp = 0;
+    this._unsavedDown = 0;
+    this.configStore.update({
+      proxy: {
+        trafficStats: {
+          uploadBytes: savedUp + addUp,
+          downloadBytes: savedDown + addDown
+        }
+      }
+    });
+  }
+
+  async _pollTraffic(forceFlush = false) {
+    if (!this.mihomoRunning || !this.controllerPort) return;
+    try {
+      const res = await httpJsonRequest(this.controllerPort, 'GET', '/connections', null, 1500);
+      const up = Number((res && res.uploadTotal) || 0);
+      const down = Number((res && res.downloadTotal) || 0);
+      const dUp = Math.max(0, up - this.lastRunUp);
+      const dDown = Math.max(0, down - this.lastRunDown);
+      this.lastRunUp = up;
+      this.lastRunDown = down;
+
+      const now = Date.now();
+      const dt = this.lastPollAt > 0 ? Math.max(0.5, (now - this.lastPollAt) / 1000) : 1.5;
+      this.lastPollAt = now;
+
+      const prevBps = this.liveProxyDownBps;
+      this.liveProxyDownBps = Math.round(dDown / dt);
+      this.sessionUp += dUp;
+      this.sessionDown += dDown;
+      this._unsavedUp += dUp;
+      this._unsavedDown += dDown;
+
+      if (forceFlush || (this._unsavedUp + this._unsavedDown) >= 32768) {
+        this._flushTrafficToStore();
+      }
+      if (dUp > 0 || dDown > 0 || prevBps !== this.liveProxyDownBps) {
+        this._emit();
+      }
+    } catch (_) {}
   }
 
   _emit() {
@@ -299,6 +373,14 @@ class ProxyManager {
     }
 
     this.mihomoRunning = true;
+    this.lastRunUp = 0;
+    this.lastRunDown = 0;
+    this.lastPollAt = Date.now();
+    this.liveProxyDownBps = 0;
+    if (this.trafficTimer) clearInterval(this.trafficTimer);
+    this.trafficTimer = setInterval(() => {
+      this._pollTraffic(false).catch(() => {});
+    }, 1500);
     // Select initial node
     await this.selectNode(initialNode);
     this._emit();
@@ -306,6 +388,15 @@ class ProxyManager {
   }
 
   async stopMihomo() {
+    if (this.trafficTimer) {
+      clearInterval(this.trafficTimer);
+      this.trafficTimer = null;
+    }
+    if (this.mihomoProc && this.controllerPort) {
+      await this._pollTraffic(true).catch(() => {});
+    }
+    this._flushTrafficToStore();
+    this.liveProxyDownBps = 0;
     if (this.mihomoProc) {
       const proc = this.mihomoProc;
       this.mihomoProc = null;
