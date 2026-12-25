@@ -85,21 +85,51 @@ const ACTIVE_DATA_DIR = resolveActiveDataDir();
 fs.mkdirSync(ACTIVE_DATA_DIR, { recursive: true });
 app.setPath('userData', ACTIVE_DATA_DIR);
 
+// Ensure hot-patched scripts outside app.asar can resolve bundled dependencies (e.g. js-yaml, opencc-js)
+const Module = require('module');
+const BUNDLED_NODE_MODULES = path.join(__dirname, '..', 'node_modules');
+const existingNodePath = process.env.NODE_PATH ? process.env.NODE_PATH.split(path.delimiter).filter(Boolean) : [];
+if (!existingNodePath.includes(BUNDLED_NODE_MODULES)) {
+  existingNodePath.push(BUNDLED_NODE_MODULES);
+  process.env.NODE_PATH = existingNodePath.join(path.delimiter);
+  if (typeof Module._initPaths === 'function') Module._initPaths();
+}
+if (Array.isArray(Module.globalPaths) && !Module.globalPaths.includes(BUNDLED_NODE_MODULES)) {
+  Module.globalPaths.push(BUNDLED_NODE_MODULES);
+}
+
 const CORE_VERSION = app.getVersion();
-const { ConfigStore } = require(resolvePatchedFile(ACTIVE_DATA_DIR, CORE_VERSION, 'services/config-store.js'));
-const { ProxyManager } = require(resolvePatchedFile(ACTIVE_DATA_DIR, CORE_VERSION, 'services/proxy-manager.js'));
-const { CacheManager } = require(resolvePatchedFile(ACTIVE_DATA_DIR, CORE_VERSION, 'services/cache-manager.js'));
-const { TranslatorService } = require(resolvePatchedFile(ACTIVE_DATA_DIR, CORE_VERSION, 'services/translator.js'));
+
+function requirePatched(relFromSrc) {
+  const defaultPath = path.join(__dirname, relFromSrc);
+  const targetPath = resolvePatchedFile(ACTIVE_DATA_DIR, CORE_VERSION, relFromSrc);
+  if (targetPath === defaultPath) return require(defaultPath);
+  try {
+    return require(targetPath);
+  } catch (err) {
+    console.error(`[HotPatch] Failed to load ${relFromSrc} from hot-patch, rolling back:`, err && err.message ? err.message : err);
+    try {
+      const manifestPath = path.join(ACTIVE_DATA_DIR, 'hot-patch', 'manifest.json');
+      if (fs.existsSync(manifestPath)) fs.unlinkSync(manifestPath);
+    } catch (_) {}
+    return require(defaultPath);
+  }
+}
+
+const { ConfigStore } = requirePatched('services/config-store.js');
+const { ProxyManager } = requirePatched('services/proxy-manager.js');
+const { CacheManager } = requirePatched('services/cache-manager.js');
+const { TranslatorService } = requirePatched('services/translator.js');
 const {
   LocalizationPatcher,
   PATCH_SCHEME,
   R18_RES_BASE
-} = require(resolvePatchedFile(ACTIVE_DATA_DIR, CORE_VERSION, 'services/localization-patcher.js'));
+} = requirePatched('services/localization-patcher.js');
 const {
   buildCombinedInjectSource,
   buildGameToastScript,
   buildTranslationOverlayScript
-} = require(resolvePatchedFile(ACTIVE_DATA_DIR, CORE_VERSION, 'services/game-scripts.js'));
+} = requirePatched('services/game-scripts.js');
 
 protocol.registerSchemesAsPrivileged([
   {

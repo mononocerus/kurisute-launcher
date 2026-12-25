@@ -195,7 +195,7 @@ function renderUpdaterState(u) {
   const btnExe = $('btn-download-exe');
   const btnCheck = $('btn-check-update');
 
-  if (badge) badge.textContent = `v${u.currentVersion || '1.1.1'}`;
+  if (badge) badge.textContent = `v${u.currentVersion || '1.1.2'}`;
   if (btnCheck) btnCheck.disabled = !!u.checking || !!u.applying;
 
   if (u.hasUpdate) {
@@ -219,7 +219,7 @@ function renderUpdaterState(u) {
       txt.textContent = dict.updaterErr(u.error);
       txt.style.color = '#fca5a5';
     } else {
-      txt.textContent = dict.updaterLatest(u.currentVersion || '1.1.1');
+      txt.textContent = dict.updaterLatest(u.currentVersion || '1.1.2');
       txt.style.color = '#86efac';
     }
   }

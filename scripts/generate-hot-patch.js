@@ -38,7 +38,7 @@ const outFile = path.join(outDir, 'hot-patch.json');
 
 const payload = {
   version: pkg.version,
-  minCoreVersion: '1.1.0',
+  minCoreVersion: '1.1.2',
   generatedAt: new Date().toISOString(),
   files: filesMap
 };
