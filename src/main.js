@@ -350,6 +350,7 @@ async function createMainWindow() {
     minWidth: 920,
     minHeight: 580,
     title: 'クリステの遺宝X 增强登陆器',
+    icon: path.join(__dirname, 'assets', 'icon.png'),
     backgroundColor: '#0d0f14',
     autoHideMenuBar: true,
     webPreferences: {

@@ -1,6 +1,6 @@
 {
   "name": "kurisute-launcher",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "DMM《クリステの遺宝X》（克里斯蒂的遗宝X）增强登陆器：登录期自动代理/进游戏直连、去白边、同盘缓存与 FPS 降温省电",
   "main": "src/main.js",
   "author": "mononocerus",
@@ -45,7 +45,7 @@
       }
     ],
     "win": {
-      "signAndEditExecutable": false,
+      "icon": "build/icon.ico",
       "target": [
         {
           "target": "portable",
