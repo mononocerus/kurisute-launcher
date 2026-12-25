@@ -1,0 +1,94 @@
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+
+const DEFAULT_CONFIG = {
+  proxy: {
+    mode: 'mihomo', // 'mihomo' | 'direct'
+    autoDisconnectInGame: true,
+    bypassGameDomainDuringLogin: true,
+    subscriptionUrl: '',
+    selectedNode: '',
+    nodes: [],
+    rawProxies: [],
+    lastSubUpdatedAt: null
+  },
+  display: {
+    borderless: true,
+    alwaysOnTop: false,
+    autoMuteOnMinimize: true,
+    bossKey: 'Alt+Q',
+    windowWidth: 1280,
+    windowHeight: 780
+  },
+  cache: {
+    enabled: true,
+    forceLongCache: true,
+    maxSizeGB: 6
+  },
+  chinese: {
+    enabled: true
+  },
+  performance: {
+    fgFps: 30,       // 0 = 不限, 60, 45, 30
+    bgFps: 15,       // 最小化/后台自动降帧: 10, 15, 20, 30
+    dprScale: 1.0,   // 0 = 跟随系统, 1.0 = 标准清晰, 0.8 = 静音省电
+    blockTrackers: true
+  }
+};
+
+function deepMerge(target, source) {
+  if (!source || typeof source !== 'object') return target;
+  const out = Array.isArray(target) ? [...target] : { ...target };
+  for (const key of Object.keys(source)) {
+    const val = source[key];
+    if (val && typeof val === 'object' && !Array.isArray(val) && target[key] && typeof target[key] === 'object' && !Array.isArray(target[key])) {
+      out[key] = deepMerge(target[key], val);
+    } else if (val !== undefined) {
+      out[key] = val;
+    }
+  }
+  return out;
+}
+
+class ConfigStore {
+  constructor(userDataPath) {
+    this.filePath = path.join(userDataPath, 'launcher-config.json');
+    this.data = this._load();
+  }
+
+  _load() {
+    try {
+      if (fs.existsSync(this.filePath)) {
+        const raw = fs.readFileSync(this.filePath, 'utf8');
+        return deepMerge(DEFAULT_CONFIG, JSON.parse(raw));
+      }
+    } catch (e) {
+      console.error('[ConfigStore] Load failed, using defaults:', e.message);
+    }
+    return deepMerge(DEFAULT_CONFIG, {});
+  }
+
+  save() {
+    try {
+      const dir = path.dirname(this.filePath);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(this.filePath, JSON.stringify(this.data, null, 2), 'utf8');
+    } catch (e) {
+      console.error('[ConfigStore] Save failed:', e.message);
+    }
+  }
+
+  get() {
+    return this.data;
+  }
+
+  update(patch) {
+    this.data = deepMerge(this.data, patch);
+    this.save();
+    return this.data;
+  }
+}
+
+module.exports = { ConfigStore, DEFAULT_CONFIG };

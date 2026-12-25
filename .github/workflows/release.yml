@@ -1,0 +1,57 @@
+name: Build & Release Windows Portable
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Download Mihomo core binary
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path bin, .tmp_mihomo | Out-Null
+          $rel = Invoke-RestMethod -Uri 'https://api.github.com/repos/MetaCubeX/mihomo/releases/latest' -Headers @{ 'User-Agent' = 'kurisute-launcher-ci' }
+          $asset = $rel.assets | Where-Object { $_.name -match '^mihomo-windows-amd64-compatible-v.*\.zip$' } | Select-Object -First 1
+          if (-not $asset) { $asset = $rel.assets | Where-Object { $_.name -match '^mihomo-windows-amd64-v.*\.zip$' -and $_.name -notmatch 'go\d' } | Select-Object -First 1 }
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile '.tmp_mihomo/mihomo.zip'
+          Expand-Archive -Path '.tmp_mihomo/mihomo.zip' -DestinationPath '.tmp_mihomo/out' -Force
+          $exe = Get-ChildItem '.tmp_mihomo/out' -Filter '*.exe' -Recurse | Select-Object -First 1
+          Move-Item -Force $exe.FullName 'bin/mihomo.exe'
+          Remove-Item -Recurse -Force '.tmp_mihomo'
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Generate lightweight hot-patch.json
+        run: npm run patch
+
+      - name: Build Windows portable executable
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: npm run build
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          generate_release_notes: true
+          files: |
+            dist/*-portable.exe
+            dist/hot-patch.json

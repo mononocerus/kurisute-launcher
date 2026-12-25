@@ -1,0 +1,11 @@
+node_modules/
+dist/
+.tools/
+bin/
+launcher_data/
+launcher_storage.json
+scripts/captures/
+*.log
+克里斯蒂的宝藏（汉化版）.exe
+启动登陆器.bat
+打包exe.bat

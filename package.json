@@ -1,0 +1,62 @@
+{
+  "name": "kurisute-launcher",
+  "version": "1.0.0",
+  "description": "DMM《クリステの遺宝X》（克里斯蒂的遗宝X）增强登陆器：登录期自动代理/进游戏直连、去白边、同盘缓存与 FPS 降温省电",
+  "main": "src/main.js",
+  "author": "mononocerus",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/mononocerus/kurisute-launcher.git"
+  },
+  "scripts": {
+    "start": "electron .",
+    "patch": "node scripts/generate-hot-patch.js",
+    "build": "electron-builder --win portable"
+  },
+  "dependencies": {
+    "js-yaml": "^4.1.0"
+  },
+  "devDependencies": {
+    "electron": "^33.3.1",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "io.github.mononocerus.kurisute-launcher",
+    "productName": "KurisuteLauncher",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "src/**/*",
+      "package.json",
+      "!dist",
+      "!.tools",
+      "!launcher_data",
+      "!launcher_storage.json"
+    ],
+    "extraResources": [
+      {
+        "from": "bin",
+        "to": "bin",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ],
+    "win": {
+      "signAndEditExecutable": false,
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "portable": {
+      "artifactName": "kurisute-launcher-${version}-portable.${ext}"
+    }
+  }
+}
