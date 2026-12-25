@@ -5,7 +5,9 @@ const {
   BrowserWindow,
   WebContentsView,
   session,
+  protocol,
   ipcMain,
+  Menu,
   shell,
   globalShortcut,
   dialog
@@ -87,7 +89,30 @@ const CORE_VERSION = app.getVersion();
 const { ConfigStore } = require(resolvePatchedFile(ACTIVE_DATA_DIR, CORE_VERSION, 'services/config-store.js'));
 const { ProxyManager } = require(resolvePatchedFile(ACTIVE_DATA_DIR, CORE_VERSION, 'services/proxy-manager.js'));
 const { CacheManager } = require(resolvePatchedFile(ACTIVE_DATA_DIR, CORE_VERSION, 'services/cache-manager.js'));
-const { buildCombinedInjectSource } = require(resolvePatchedFile(ACTIVE_DATA_DIR, CORE_VERSION, 'services/game-scripts.js'));
+const { TranslatorService } = require(resolvePatchedFile(ACTIVE_DATA_DIR, CORE_VERSION, 'services/translator.js'));
+const {
+  LocalizationPatcher,
+  PATCH_SCHEME,
+  R18_RES_BASE
+} = require(resolvePatchedFile(ACTIVE_DATA_DIR, CORE_VERSION, 'services/localization-patcher.js'));
+const {
+  buildCombinedInjectSource,
+  buildGameToastScript,
+  buildTranslationOverlayScript
+} = require(resolvePatchedFile(ACTIVE_DATA_DIR, CORE_VERSION, 'services/game-scripts.js'));
+
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: PATCH_SCHEME,
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      corsEnabled: true,
+      bypassCSP: true
+    }
+  }
+]);
 
 const TRACKER_BLOCK_PATTERNS = [
   '*://analytics.tiktok.com/*',
@@ -132,16 +157,17 @@ let gameView = null;
 let configStore = null;
 let proxyManager = null;
 let cacheManager = null;
+let translatorService = null;
+let localizationPatcher = null;
 let updaterService = null;
 
-let drawerTab = null; // null | 'proxy' | 'cache' | 'perf'
+let drawerTab = null; // null | 'proxy' | 'perf'
 let toolbarHidden = false;
 let isMuted = false;
 let ecoManual = false;
 let isWindowBg = false;
 let blockedTrackersCount = 0;
 let gameEnteredTimer = null;
-let cnStatus = { phase: 'waiting', unityReady: false, lastError: null };
 let perfStatus = { fps: 0, targetFps: 30, dpr: 1.0, isBackground: false, ecoManual: false, blockedTrackersCount: 0 };
 
 function getMihomoExePath() {
@@ -175,9 +201,108 @@ function getInjectSource() {
   const cfg = configStore.get();
   return buildCombinedInjectSource({
     borderlessEnabled: true,
-    chineseEnabled: !!cfg.chinese.enabled,
     performance: cfg.performance
   });
+}
+
+function showGameToast(message, kind = 'info', durationMs = 2800) {
+  if (!gameView || !gameView.webContents) return;
+  try {
+    const script = buildGameToastScript(message, kind, durationMs);
+    gameView.webContents.mainFrame.executeJavaScript(script).catch(() => {});
+  } catch (_) {}
+}
+
+function normalizeAppMode(mode) {
+  if (mode === 'en' || mode === 'orig') return mode;
+  return 'zh';
+}
+
+async function runFullScreenTranslate() {
+  if (!gameView) return { ok: false, error: 'Game view not ready' };
+  // If overlay is already visible, pressing F8 / clicking Translate closes it and restores original (already saved!)
+  try {
+    const hadOverlay = await gameView.webContents.mainFrame.executeJavaScript(`
+      (function(){
+        var el = document.getElementById('__crystal-trans-overlay');
+        if (el) { el.remove(); return true; }
+        return false;
+      })();
+    `);
+    if (hadOverlay) {
+      sendUiEvent('status:translate', { busy: false, dismissed: true, memoryStats: translatorService.getMemoryStats() });
+      return { ok: true, dismissed: true };
+    }
+  } catch (_) {}
+
+  const mode = normalizeAppMode(configStore.get().appLanguage);
+  const targetLang = mode === 'en' ? 'en' : 'zh';
+  const imageOnly = mode === 'zh';
+  sendUiEvent('status:translate', { busy: true });
+  showGameToast(
+    mode === 'en'
+      ? 'Scanning & translating screen...'
+      : (mode === 'zh' ? '正在识别并翻译图片中的日文...' : '正在识别并翻译当前画面...'),
+    'busy',
+    15000
+  );
+
+  try {
+    const res = await translatorService.translateGameScreen(gameView, targetLang, { imageOnly });
+    if (!res.items || res.items.length === 0) {
+      showGameToast(
+        mode === 'en'
+          ? 'No Japanese text detected on current screen'
+          : (mode === 'zh' ? '当前画面未检测到需要翻译的日文图片文本' : '当前画面未识别到需要翻译的日文文本'),
+        'info',
+        3000
+      );
+      sendUiEvent('status:translate', { busy: false, count: 0, memoryStats: translatorService.getMemoryStats() });
+      return { ok: true, count: 0 };
+    }
+    const overlayScript = buildTranslationOverlayScript(res.items, targetLang);
+    await gameView.webContents.mainFrame.executeJavaScript(overlayScript);
+    sendUiEvent('status:translate', { busy: false, count: res.count, memoryStats: res.memoryStats });
+    return { ok: true, count: res.count };
+  } catch (e) {
+    const errMsg = String(e.message || e);
+    console.error('[Translator] translateGameScreen failed:', errMsg);
+    const displayErr = errMsg === 'NO_JA_OCR_PACK'
+      ? (mode === 'en'
+          ? 'Windows Japanese OCR pack not installed (Settings -> Time & Language)'
+          : '未检测到 Windows 日语 OCR 组件，请在系统「设置 → 时间和语言 → 添加日语」安装')
+      : (mode === 'en' ? `Translation failed: ${errMsg}` : `翻译失败：${errMsg}`);
+    showGameToast(displayErr, 'error', 4500);
+    sendUiEvent('status:translate', { busy: false, error: errMsg });
+    return { ok: false, error: errMsg };
+  }
+}
+
+async function rejectTranslationOverlay() {
+  if (!gameView) return { ok: false };
+  let hadOverlay = false;
+  try {
+    hadOverlay = await gameView.webContents.mainFrame.executeJavaScript(`
+      (function(){
+        var el = document.getElementById('__crystal-trans-overlay');
+        if (el) { el.remove(); return true; }
+        return false;
+      })();
+    `);
+  } catch (_) {}
+  if (!hadOverlay) return { ok: false };
+
+  const res = translatorService.rejectLastTranslation();
+  const mode = normalizeAppMode(configStore.get().appLanguage);
+  showGameToast(
+    mode === 'en'
+      ? `Deleted ${res.removed} translation(s) & restored original. Switch API/engine in Settings and press F8 to retry.`
+      : `已删除本页 ${res.removed} 条译文并恢复原文；可在「性能与存储」更换翻译接口或平台后按 F8 重新翻译`,
+    'info',
+    4500
+  );
+  sendUiEvent('status:translate', { busy: false, rejected: true, removed: res.removed, memoryStats: res.stats });
+  return { ok: true, removed: res.removed };
 }
 
 function pushPerfToGameFrames() {
@@ -288,9 +413,8 @@ function broadcastUiState() {
     drawerTab,
     toolbarHidden,
     isMuted,
-    borderless: cfg.display.borderless,
-    alwaysOnTop: cfg.display.alwaysOnTop,
-    chineseEnabled: cfg.chinese.enabled
+    appLanguage: normalizeAppMode(cfg.appLanguage),
+    zhStyle: cfg.zhStyle === 'tw' ? 'tw' : 'sc'
   });
 }
 
@@ -309,8 +433,20 @@ async function createMainWindow() {
   const gameSession = session.fromPartition('persist:game');
   gameSession.setUserAgent(CHROME_UA);
 
-  // Block noisy third-party ad & tracking scripts on DMM portal to reduce CPU & network waste
-  gameSession.webRequest.onBeforeRequest({ urls: TRACKER_BLOCK_PATTERNS }, (_details, callback) => {
+  // Single combined onBeforeRequest handler:
+  // 1) Redirect scene/table/font bundles to local Chinese+font-fallback/OpenCC patcher when in zh mode
+  // 2) Block noisy third-party ad & tracking scripts on DMM portal to reduce CPU & network waste
+  const combinedPatterns = [...TRACKER_BLOCK_PATTERNS, `${R18_RES_BASE}*.bundle*`];
+  gameSession.webRequest.onBeforeRequest({ urls: combinedPatterns }, (details, callback) => {
+    if (details.url && details.url.startsWith(R18_RES_BASE)) {
+      const redirectURL = localizationPatcher ? localizationPatcher.getPatchedRedirectUrl(details.url) : null;
+      if (redirectURL) {
+        callback({ redirectURL });
+        return;
+      }
+      callback({ cancel: false });
+      return;
+    }
     const perfCfg = configStore.get().performance;
     if (perfCfg && perfCfg.blockTrackers) {
       blockedTrackersCount++;
@@ -343,6 +479,7 @@ async function createMainWindow() {
 
   proxyManager.attachSession(gameSession);
   cacheManager.attachSession(gameSession);
+  localizationPatcher.attachSession(gameSession);
 
   mainWindow = new BrowserWindow({
     width: cfg.display.windowWidth || 1280,
@@ -469,6 +606,12 @@ async function createMainWindow() {
     } else if (input.key === 'F5' || (input.control && k === 'r')) {
       reloadWithAuthCheck();
       event.preventDefault();
+    } else if (input.key === 'F8') {
+      runFullScreenTranslate().catch(() => {});
+      event.preventDefault();
+    } else if (input.key === 'F7') {
+      rejectTranslationOverlay().catch(() => {});
+      event.preventDefault();
     } else if (input.key === 'F12') {
       gameView.webContents.toggleDevTools();
       event.preventDefault();
@@ -477,17 +620,9 @@ async function createMainWindow() {
   gameView.webContents.on('before-input-event', handleShortcuts);
   mainWindow.webContents.on('before-input-event', handleShortcuts);
 
-  // Listen to CN helper status messages & exact game login completion events from Unity console
+  // Listen to performance status & exact game login completion events from Unity console
   gameView.webContents.on('console-message', (_event, _level, message) => {
     if (typeof message !== 'string') return;
-    if (message.startsWith('__CRYSTAL_CN_STATUS__:')) {
-      try {
-        const parsed = JSON.parse(message.slice('__CRYSTAL_CN_STATUS__:'.length));
-        cnStatus = parsed;
-        sendUiEvent('status:cn', cnStatus);
-      } catch (_) {}
-      return;
-    }
     if (message.startsWith('__CRYSTAL_PERF_STATUS__:')) {
       try {
         const parsed = JSON.parse(message.slice('__CRYSTAL_PERF_STATUS__:'.length));
@@ -512,10 +647,7 @@ async function createMainWindow() {
     if (!url) return;
     if (isMainFrame) {
       if (/accounts\.google\.com|accounts\.dmm\.co\.jp|dmm\.co\.jp\/my\/-\/login|dmm\.com\/my\/-\/login/i.test(url)) {
-        // Keep CDP detached during Google/DMM login so OAuth anti-bot checks never see an attached debugger
         detachGameInjections(gameView);
-        cnStatus = { phase: 'waiting', unityReady: false, lastError: null };
-        sendUiEvent('status:cn', cnStatus);
         proxyManager.onDmmAuthDetected().catch(() => {});
       } else if (isGameRelatedUrl(url)) {
         attachGameInjections(gameView).catch(() => {});
@@ -546,6 +678,18 @@ async function createMainWindow() {
   // Load UI shell first (uses hot-patched UI if available)
   await mainWindow.loadFile(resolvePatchedFile(ACTIVE_DATA_DIR, CORE_VERSION, 'ui/index.html'));
 
+  // Ensure YooAsset manifest hashes are known before Unity loads (instant if cached, ~200ms on cold boot)
+  if (!localizationPatcher.hashes.scene || !localizationPatcher.hashes.table || !localizationPatcher.hashes.font) {
+    await Promise.race([
+      localizationPatcher.refreshManifest(),
+      new Promise(r => setTimeout(r, 4000))
+    ]);
+  } else {
+    localizationPatcher.refreshManifest().catch(() => {});
+  }
+  // Warm up live Language table index in background so Route 1 sentence matching works in all 3 modes (zh/orig/en)
+  localizationPatcher.ensureLiveLanguageIndex().catch(() => {});
+
   // Enable login proxy (if configured) before loading DMM game URL
   await proxyManager.enableLoginProxy('启动登录');
   gameView.webContents.loadURL(GAME_URL).catch(() => {});
@@ -575,14 +719,11 @@ async function reloadWithAuthCheck() {
   if (!gameView) return;
   if (gameEnteredTimer) { clearTimeout(gameEnteredTimer); gameEnteredTimer = null; }
   detachGameInjections(gameView);
-  cnStatus = { phase: 'waiting', unityReady: false, lastError: null };
-  sendUiEvent('status:cn', cnStatus);
   const cfg = configStore.get().proxy;
   if (cfg.mode !== 'direct') {
     await proxyManager.enableLoginProxy('刷新重登');
   }
   try {
-    // Load GAME_URL fresh so DMM issues a brand-new osapi gadget token (prevents stale token timeout loops)
     await gameView.webContents.loadURL(GAME_URL);
   } catch (e) {
     if (!e || e.code !== 'ERR_ABORTED') throw e;
@@ -598,22 +739,115 @@ function registerIpc() {
       isDefaultPortableDir: path.resolve(ACTIVE_DATA_DIR).toLowerCase() === path.resolve(DEFAULT_PORTABLE_DATA_DIR).toLowerCase(),
       defaultPortableDir: DEFAULT_PORTABLE_DATA_DIR
     },
-    cn: cnStatus,
     perf: {
       ...perfStatus,
       blockedTrackersCount,
       config: configStore.get().performance
     },
     updater: updaterService.getState(),
+    translateMemory: translatorService.getMemoryStats(),
     ui: {
       drawerTab,
       toolbarHidden,
       isMuted,
-      borderless: configStore.get().display.borderless,
-      alwaysOnTop: configStore.get().display.alwaysOnTop,
-      chineseEnabled: configStore.get().chinese.enabled
+      appLanguage: normalizeAppMode(configStore.get().appLanguage),
+      zhStyle: configStore.get().zhStyle === 'tw' ? 'tw' : 'sc'
     }
   }));
+
+  async function switchAppLanguage(lang) {
+    const normalized = normalizeAppMode(lang);
+    const prev = normalizeAppMode(configStore.get().appLanguage);
+    configStore.update({ appLanguage: normalized });
+    broadcastUiState();
+    if (prev !== normalized) {
+      if (normalized !== 'orig') {
+        await localizationPatcher.refreshManifest().catch(() => {});
+      }
+      const msgMap = {
+        zh: '已切换为「中文」模式（内置中文 + 补全字库），正在重启游戏...',
+        orig: '已切换为「原文」模式（纯日文原版 + F8 手动翻译），正在重启游戏...',
+        en: 'Switched to English mode (English UI + JP story + F8 translator), reloading...'
+      };
+      showGameToast(msgMap[normalized], 'busy', 6000);
+      await reloadWithAuthCheck();
+    }
+    return normalized;
+  }
+
+  ipcMain.handle('app:setLanguage', (_e, lang) => switchAppLanguage(lang));
+
+  ipcMain.handle('ui:openLanguageMenu', (_e, anchor) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return false;
+    const current = normalizeAppMode(configStore.get().appLanguage);
+    const menu = Menu.buildFromTemplate([
+      {
+        label: '中文（简体 / 繁體）',
+        type: 'radio',
+        checked: current === 'zh',
+        click: () => { switchAppLanguage('zh').catch(() => {}); }
+      },
+      {
+        label: '原文（日本語）',
+        type: 'radio',
+        checked: current === 'orig',
+        click: () => { switchAppLanguage('orig').catch(() => {}); }
+      },
+      {
+        label: 'English (Beta)',
+        type: 'radio',
+        checked: current === 'en',
+        click: () => { switchAppLanguage('en').catch(() => {}); }
+      }
+    ]);
+    menu.popup({
+      window: mainWindow,
+      x: anchor && Number.isFinite(anchor.x) ? Math.round(anchor.x) : undefined,
+      y: anchor && Number.isFinite(anchor.y) ? Math.round(anchor.y) : undefined
+    });
+    return true;
+  });
+
+  ipcMain.handle('app:setZhStyle', async (_e, style) => {
+    const normalized = style === 'tw' ? 'tw' : 'sc';
+    const prev = configStore.get().zhStyle === 'tw' ? 'tw' : 'sc';
+    configStore.update({ zhStyle: normalized });
+    broadcastUiState();
+    if (prev !== normalized && normalizeAppMode(configStore.get().appLanguage) === 'zh') {
+      showGameToast(
+        normalized === 'tw'
+          ? '已切换为繁體中文（OpenCC），正在重启游戏生效...'
+          : '已切换为简体中文（内置字库补全），正在重启游戏生效...',
+        'busy',
+        6000
+      );
+      await reloadWithAuthCheck();
+    }
+    return normalized;
+  });
+
+  ipcMain.handle('translate:screen', () => runFullScreenTranslate());
+  ipcMain.handle('translate:reject', () => rejectTranslationOverlay());
+  ipcMain.handle('translate:getMemoryStats', () => translatorService.getMemoryStats());
+  ipcMain.handle('translate:clearMemory', () => {
+    const stats = translatorService.clearMemory();
+    sendUiEvent('status:translate', { busy: false, memoryStats: stats });
+    return stats;
+  });
+  ipcMain.handle('translate:openMemoryFile', () => {
+    const stats = translatorService.getMemoryStats();
+    if (stats.filePath) {
+      if (!fs.existsSync(stats.filePath)) {
+        fs.mkdirSync(path.dirname(stats.filePath), { recursive: true });
+        fs.writeFileSync(stats.filePath, JSON.stringify({ zh: {}, en: {} }, null, 2), 'utf8');
+      }
+      shell.showItemInFolder(stats.filePath);
+    }
+  });
+  ipcMain.handle('translate:updateSettings', (_e, patch) => {
+    configStore.update({ translator: patch });
+    return configStore.get().translator;
+  });
 
   ipcMain.handle('ui:toggleDrawer', (_e, tab) => {
     drawerTab = (drawerTab === tab || !tab) ? null : tab;
@@ -622,12 +856,15 @@ function registerIpc() {
     return drawerTab;
   });
 
+  ipcMain.handle('ui:showGameToast', (_e, message, kind, durationMs) => {
+    showGameToast(message, kind || 'info', durationMs || 2800);
+    return true;
+  });
+
   // Game controls
   ipcMain.handle('game:reload', () => reloadWithAuthCheck());
   ipcMain.handle('game:goHome', async () => {
     if (!gameView) return;
-    cnStatus = { phase: 'waiting', unityReady: false, lastError: null };
-    sendUiEvent('status:cn', cnStatus);
     const cfg = configStore.get().proxy;
     if (cfg.mode !== 'direct') {
       await proxyManager.enableLoginProxy('返回游戏主页');
@@ -644,33 +881,6 @@ function registerIpc() {
     if (gameView) gameView.webContents.setAudioMuted(isMuted);
     broadcastUiState();
     return isMuted;
-  });
-
-  ipcMain.handle('game:toggleBorderless', async (_e, enabled) => {
-    configStore.update({ display: { borderless: !!enabled } });
-    if (gameView) {
-      try {
-        await gameView.webContents.mainFrame.executeJavaScript(
-          `window.__crystalSetBorderless && window.__crystalSetBorderless(${enabled ? 'true' : 'false'});`
-        );
-      } catch (_) {}
-    }
-    broadcastUiState();
-    return !!enabled;
-  });
-
-  ipcMain.handle('game:toggleAlwaysOnTop', (_e, enabled) => {
-    configStore.update({ display: { alwaysOnTop: !!enabled } });
-    if (mainWindow) mainWindow.setAlwaysOnTop(!!enabled);
-    broadcastUiState();
-    return !!enabled;
-  });
-
-  ipcMain.handle('game:toggleChinese', (_e, enabled) => {
-    configStore.update({ chinese: { enabled: !!enabled } });
-    detachGameInjections(gameView);
-    broadcastUiState();
-    return !!enabled;
   });
 
   ipcMain.handle('game:openDevTools', () => {
@@ -835,6 +1045,15 @@ app.whenReady().then(async () => {
     userDataPath,
     configStore,
     onStatsChange: (stats) => sendUiEvent('status:cache', stats)
+  });
+  localizationPatcher = new LocalizationPatcher({
+    dataDir: ACTIVE_DATA_DIR,
+    configStore
+  });
+  translatorService = new TranslatorService({
+    dataDir: ACTIVE_DATA_DIR,
+    configStore,
+    localizationPatcher
   });
   updaterService = new UpdaterService({
     activeDataDir: ACTIVE_DATA_DIR,

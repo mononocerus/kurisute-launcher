@@ -10,13 +10,15 @@ const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'))
 const PATCH_FILES = [
   'ui/index.html',
   'ui/styles.css',
+  'ui/i18n.js',
   'ui/renderer.js',
   'services/game-scripts.js',
   'services/subscription-parser.js',
   'services/proxy-manager.js',
   'services/cache-manager.js',
   'services/config-store.js',
-  'assets/crystal-cn-helper.js'
+  'services/translator.js',
+  'services/localization-patcher.js'
 ];
 
 const filesMap = {};
@@ -33,7 +35,7 @@ const outFile = path.join(outDir, 'hot-patch.json');
 
 const payload = {
   version: pkg.version,
-  minCoreVersion: '1.0.0',
+  minCoreVersion: '1.1.0',
   generatedAt: new Date().toISOString(),
   files: filesMap
 };

@@ -9,20 +9,21 @@
 <body>
   <header id="toolbar">
     <div class="tb-left">
-      <span class="brand">クリステの遺宝X</span>
-      <button id="btn-proxy-pill" class="pill pill-direct" title="点击手动切换代理 / 直连">
+      <span id="lbl-brand" class="brand">クリステの遺宝X</span>
+      <button id="btn-proxy-pill" class="pill pill-direct">
         <span class="dot"></span>
         <span id="proxy-pill-text">初始化中...</span>
       </button>
-      <button id="btn-cn-toggle" class="pill pill-cn" title="点击一键切换 内置中文 / 日文原版（切换后自动刷新生效）">🈳 等待游戏</button>
-      <button id="btn-eco-pill" class="pill pill-eco" title="点击一键切换「挂机静音省电模式 (15 FPS)」">⚡ -- FPS</button>
-      <button id="btn-update-pill" class="pill pill-update hidden" title="发现新版本，点击查看更新">⬆️ 有新版</button>
+      <button id="btn-eco-pill" class="pill pill-eco">⚡ -- FPS</button>
+      <button id="btn-update-pill" class="pill pill-update hidden">⬆️ v1.x</button>
     </div>
 
     <div class="tb-right">
-      <button id="btn-reload" class="tb-btn" title="刷新游戏 (F5)">刷新</button>
-      <button id="btn-home" class="tb-btn" title="回到 DMM 游戏页">主页</button>
-      <button id="btn-mute" class="tb-btn" title="静音开关">🔊</button>
+      <button id="btn-translate" class="tb-btn trans-btn">译</button>
+      <button id="btn-mute" class="tb-btn">🔊</button>
+      <button id="btn-language" class="tb-btn lang-btn" title="Language / 语言切换">🌐 Language ▾</button>
+      <button id="btn-reload" class="tb-btn">刷新</button>
+      <button id="btn-home" class="tb-btn">主页</button>
       <span class="sep"></span>
       <button id="tab-proxy" class="tb-btn tab-btn">代理设置</button>
       <button id="tab-perf" class="tb-btn tab-btn">性能与存储</button>
@@ -33,132 +34,161 @@
     <!-- Tab 1: Proxy & Subscription -->
     <section id="panel-proxy" class="panel hidden">
       <div class="panel-head">
-        <h3>登录代理与机场订阅</h3>
+        <h3 data-i18n="proxyPanelTitle">登录代理与机场订阅</h3>
         <button class="close-btn" data-close>✕</button>
       </div>
 
       <div class="card">
-        <label class="field-label">代理模式</label>
+        <label class="field-label" data-i18n="proxyModeLabel">代理模式</label>
         <div class="radio-group" id="proxy-mode-group">
-          <label><input type="radio" name="proxyMode" value="mihomo" /> 内置机场订阅</label>
-          <label><input type="radio" name="proxyMode" value="direct" /> 直连</label>
+          <label><input type="radio" name="proxyMode" value="mihomo" /> <span data-i18n="proxyModeMihomo">内置机场订阅</span></label>
+          <label><input type="radio" name="proxyMode" value="direct" /> <span data-i18n="proxyModeDirect">直连</span></label>
         </div>
         <label class="check-row">
           <input type="checkbox" id="chk-auto-disconnect" />
-          <span>进入游戏本体后自动断开代理切直连（推荐）</span>
+          <span data-i18n="proxyAutoDisconnect">进入游戏本体后自动断开代理切直连（推荐）</span>
         </label>
         <label class="check-row">
           <input type="checkbox" id="chk-bypass-game" />
-          <span>登录阶段即分流：游戏静态资源直连，省机场流量</span>
+          <span data-i18n="proxyBypassGame">登录阶段即分流：游戏静态资源直连，省机场流量</span>
         </label>
       </div>
 
       <div id="mihomo-section" class="card">
-        <label class="field-label">机场订阅链接（支持 Clash / v2ray / Base64）</label>
+        <label class="field-label" data-i18n="subLabel">机场订阅链接（支持 Clash / v2ray / Base64）</label>
         <div class="input-row">
           <input id="input-sub-url" type="text" placeholder="粘贴你的机场订阅链接 https://..." />
-          <button id="btn-fetch-sub" class="primary-btn">拉取</button>
+          <button id="btn-fetch-sub" class="primary-btn" data-i18n="btnFetch">拉取</button>
         </div>
-        <div id="sub-meta" class="hint">尚未导入订阅</div>
+        <div id="sub-meta" class="hint" data-i18n="subEmpty">尚未导入订阅</div>
 
         <div class="row-between mt8">
           <input id="input-node-filter" type="text" placeholder="筛选节点（默认日本节点置顶）..." />
-          <button id="btn-test-selected" class="secondary-btn">测延迟</button>
+          <button id="btn-test-selected" class="secondary-btn" data-i18n="btnTestDelay">测延迟</button>
         </div>
         <div id="node-list" class="node-list"></div>
       </div>
 
       <div class="card">
         <div class="row-between">
-          <button id="btn-proxy-apply-reload" class="primary-btn full">应用代理并刷新登录</button>
+          <button id="btn-proxy-apply-reload" class="primary-btn full" data-i18n="btnApplyReload">应用代理并刷新登录</button>
         </div>
         <div id="proxy-error" class="error-text"></div>
         <pre id="proxy-logs" class="log-box"></pre>
       </div>
     </section>
 
-    <!-- Tab 2: Performance & Storage -->
+    <!-- Tab 2: Performance, Translator & Storage -->
     <section id="panel-perf" class="panel hidden">
       <div class="panel-head">
-        <h3>性能省电与本地缓存</h3>
+        <h3 data-i18n="perfPanelTitle">性能、翻译与本地存储</h3>
         <button class="close-btn" data-close>✕</button>
       </div>
 
       <div class="card stats-grid">
         <div class="stat-item">
           <span class="stat-val" id="perf-live-fps">-- FPS</span>
-          <span class="stat-lbl">当前实时帧率</span>
+          <span class="stat-lbl" data-i18n="lblLiveFps">当前实时帧率</span>
         </div>
         <div class="stat-item">
           <span class="stat-val" id="perf-live-dpr">1.0x</span>
-          <span class="stat-lbl">实际渲染倍率</span>
+          <span class="stat-lbl" data-i18n="lblLiveDpr">实际渲染倍率</span>
         </div>
         <div class="stat-item">
           <span class="stat-val" id="perf-blocked-count">0</span>
-          <span class="stat-lbl">已拦截广告追踪</span>
+          <span class="stat-lbl" data-i18n="lblBlocked">已拦截广告追踪</span>
         </div>
         <div class="stat-item">
           <span class="stat-val" id="perf-mode-text">正常</span>
-          <span class="stat-lbl">当前运行状态</span>
+          <span class="stat-lbl" data-i18n="lblModeState">当前运行状态</span>
         </div>
       </div>
 
       <div class="card">
-        <label class="field-label">前台帧率上限（实时生效，降为 30 FPS 可直接让风扇安静）</label>
+        <label class="field-label" data-i18n="fgFpsLabel">前台帧率上限（实时生效，降为 30 FPS 可直接让风扇安静）</label>
         <div class="seg-group" id="fg-fps-group">
-          <button class="seg-btn" data-fg-fps="30">30 FPS (省电推荐)</button>
-          <button class="seg-btn" data-fg-fps="45">45 FPS</button>
-          <button class="seg-btn" data-fg-fps="60">60 FPS</button>
-          <button class="seg-btn" data-fg-fps="0">不限</button>
+          <button class="seg-btn" data-fg-fps="30" data-i18n="fgFps30">30 FPS (推荐)</button>
+          <button class="seg-btn" data-fg-fps="45" data-i18n="fgFps45">45 FPS</button>
+          <button class="seg-btn" data-fg-fps="60" data-i18n="fgFps60">60 FPS</button>
+          <button class="seg-btn" data-fg-fps="0" data-i18n="fgFps0">不限</button>
         </div>
       </div>
 
       <div class="card">
-        <label class="field-label">最小化 / 切后台自动挂机降帧（不断线、自动周回照常跑）</label>
+        <label class="field-label" data-i18n="bgFpsLabel">最小化 / 切后台自动挂机降帧（不断线、自动周回照常跑）</label>
         <div class="seg-group" id="bg-fps-group">
-          <button class="seg-btn" data-bg-fps="10">10 FPS (极静)</button>
-          <button class="seg-btn" data-bg-fps="15">15 FPS (推荐)</button>
-          <button class="seg-btn" data-bg-fps="20">20 FPS</button>
-          <button class="seg-btn" data-bg-fps="30">30 FPS</button>
+          <button class="seg-btn" data-bg-fps="10" data-i18n="bgFps10">10 FPS (极静)</button>
+          <button class="seg-btn" data-bg-fps="15" data-i18n="bgFps15">15 FPS (推荐)</button>
+          <button class="seg-btn" data-bg-fps="20" data-i18n="bgFps20">20 FPS</button>
+          <button class="seg-btn" data-bg-fps="30" data-i18n="bgFps30">30 FPS</button>
         </div>
-        <p class="hint">窗口最小化或切到其他软件时自动降帧降温；也可随时点击顶栏「⚡ FPS」胶囊手动开关挂机静音模式。</p>
+        <p class="hint" data-i18n="bgFpsHint">窗口最小化或切到其他软件时自动降帧降温；也可点顶栏「⚡ FPS」手动开关挂机静音。</p>
       </div>
 
       <div class="card">
-        <label class="field-label">画面渲染分辨率倍率（防止高分屏/系统缩放导致显卡超采起飞）</label>
+        <label class="field-label" data-i18n="dprLabel">画面渲染分辨率倍率（防止高分屏/系统缩放导致显卡超采起飞）</label>
         <div class="seg-group" id="dpr-group">
-          <button class="seg-btn" data-dpr="0.8">0.8x 极低功耗</button>
-          <button class="seg-btn" data-dpr="1">1.0x 标准清晰</button>
-          <button class="seg-btn" data-dpr="0">跟随系统</button>
+          <button class="seg-btn" data-dpr="0.8" data-i18n="dpr08">0.8x 低功耗</button>
+          <button class="seg-btn" data-dpr="1" data-i18n="dpr1">1.0x 标准</button>
+          <button class="seg-btn" data-dpr="0" data-i18n="dpr0">跟随系统</button>
         </div>
         <div class="mt8">
-          <button id="btn-perf-apply-reload" class="primary-btn full">刷新游戏使新渲染倍率生效</button>
+          <button id="btn-perf-apply-reload" class="primary-btn full" data-i18n="btnApplyDpr">刷新游戏使新渲染倍率生效</button>
         </div>
-        <p class="hint">Windows 150%/200% 缩放笔记本锁定 1.0x 后，显卡渲染像素量可直降 55%~75%，画质几乎无损。</p>
+        <p class="hint" data-i18n="dprHint">高分屏笔记本锁定 1.0x 后，显卡像素填充量可直降 55%~75%，画质几乎无损。</p>
       </div>
 
       <div class="card">
         <label class="check-row">
           <input type="checkbox" id="chk-block-trackers" checked />
-          <span>屏蔽 DMM 网页广告与第三方追踪脚本（减少 CPU 空转）</span>
+          <span data-i18n="chkBlockTrackers">屏蔽 DMM 网页广告与第三方追踪脚本（减少 CPU 空转）</span>
         </label>
       </div>
 
       <div class="card">
-        <div class="row-between">
-          <label class="field-label">游戏本地缓存位置</label>
-          <span class="badge ok">默认同盘 · 不占 C 盘</span>
+        <label class="field-label" data-i18n="transSectionTitle">游戏语言与图片/全屏翻译（快捷键 F8）</label>
+        <div id="zh-style-row" class="mb8">
+          <p class="hint" style="margin-top:0;margin-bottom:6px;" data-i18n="zhStyleLabel">中文模式字体策略（切换后自动重启游戏生效）</p>
+          <div class="seg-group">
+            <button class="seg-btn" data-zh-style="sc" data-i18n="zhStyleSc">简体中文（补全字库）</button>
+            <button class="seg-btn" data-zh-style="tw" data-i18n="zhStyleTw">繁體中文（OpenCC）</button>
+          </div>
         </div>
-        <p class="hint" style="margin-top:0;margin-bottom:6px;">程序默认会在同文件夹下自动新建 <b>launcher_data</b> 文件夹保存游戏资源缓存与配置，不会占用 C 盘空间。</p>
+        <p class="hint" style="margin-top:8px;margin-bottom:6px;" data-i18n="transEngineLabel">译键（F8）翻译引擎（中文模式下专翻图片/横幅日文，英文模式下全屏译）</p>
+        <select id="sel-trans-engine">
+          <option value="free" data-i18n="transEngineFree">免费免配置（微软必应 / Google）</option>
+          <option value="openai" data-i18n="transEngineOpenAI">自定义 AI 接口（DeepSeek / OpenAI / Ollama）</option>
+        </select>
+        <div id="trans-openai-fields" class="btn-col mt8 hidden">
+          <input id="input-trans-url" type="text" placeholder="https://api.deepseek.com/v1" />
+          <input id="input-trans-key" type="password" placeholder="API Key" />
+          <input id="input-trans-model" type="text" placeholder="deepseek-chat" />
+          <button id="btn-save-trans" class="secondary-btn" data-i18n="btnSaveTrans">保存翻译配置</button>
+        </div>
+        <div class="row-between mt8">
+          <span id="trans-mem-count" class="hint" style="margin:0;">本地词典：已保存 0 条</span>
+          <div class="btn-row">
+            <button id="btn-open-trans-mem" class="secondary-btn" data-i18n="btnOpenMem">打开词典</button>
+            <button id="btn-clear-trans-mem" class="secondary-btn" data-i18n="btnClearMem">清空</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="row-between">
+          <label class="field-label" data-i18n="storageTitle">游戏本地缓存位置</label>
+          <span class="badge ok" data-i18n="storageBadge">默认同盘 · 不占 C 盘</span>
+        </div>
+        <p class="hint" style="margin-top:0;margin-bottom:6px;" data-i18n="storageHint">程序默认在同文件夹下自动新建 launcher_data 文件夹保存游戏资源缓存与配置，不占 C 盘空间。</p>
         <div id="cache-dir-path" class="path-box">-</div>
         <div class="btn-row mt8">
-          <button id="btn-choose-data-dir" class="secondary-btn">更改位置</button>
-          <button id="btn-reset-data-dir" class="secondary-btn">恢复同目录</button>
-          <button id="btn-open-cache-dir" class="secondary-btn">打开目录</button>
+          <button id="btn-choose-data-dir" class="secondary-btn" data-i18n="btnChooseDir">更改位置</button>
+          <button id="btn-reset-data-dir" class="secondary-btn" data-i18n="btnResetDir">恢复同目录</button>
+          <button id="btn-open-cache-dir" class="secondary-btn" data-i18n="btnOpenDir">打开目录</button>
         </div>
 
         <div class="row-between mt8">
-          <label class="field-label" style="margin:0;">缓存容量上限（2 ~ 10 GB，重启生效）</label>
+          <label class="field-label" style="margin:0;" data-i18n="cacheLimitLabel">缓存容量上限（2 ~ 10 GB，重启生效）</label>
           <strong id="cache-max-gb-label" style="color:#60a5fa;">6 GB</strong>
         </div>
         <input id="range-cache-gb" type="range" min="2" max="10" step="1" value="6" class="slider mt8" />
@@ -168,24 +198,25 @@
 
       <div class="card">
         <div class="row-between">
-          <label class="field-label" style="margin:0;">软件版本与 GitHub 更新</label>
-          <span id="updater-ver-badge" class="badge">v1.0.0</span>
+          <label class="field-label" style="margin:0;" data-i18n="updaterTitle">软件版本与 GitHub 更新</label>
+          <span id="updater-ver-badge" class="badge">v1.1.0</span>
         </div>
-        <div id="updater-status-text" class="hint">当前已是最新版本</div>
+        <div id="updater-status-text" class="hint">-</div>
         <div class="btn-row mt8">
-          <button id="btn-check-update" class="secondary-btn">检查更新</button>
-          <button id="btn-apply-hot-update" class="primary-btn hidden">⚡ 一键热更新</button>
-          <button id="btn-download-exe" class="secondary-btn hidden">下载新版 .exe</button>
+          <button id="btn-check-update" class="secondary-btn" data-i18n="btnCheckUpdate">检查更新</button>
+          <button id="btn-apply-hot-update" class="primary-btn hidden" data-i18n="btnHotUpdate">⚡ 一键热更新</button>
+          <button id="btn-download-exe" class="secondary-btn hidden" data-i18n="btnDownloadExe">下载新版 .exe</button>
         </div>
       </div>
 
       <div class="card">
-        <p class="hint">快捷键：<b>F11</b> 全屏 · <b>F10</b> 隐藏顶栏 · <b>Alt+Q</b> 老板键一键隐藏静音 · <b>F5</b> 刷新</p>
+        <p class="hint" data-i18n="shortcutsHint">快捷键：F8 一键全屏翻译 · F11 全屏 · F10 隐藏顶栏 · Alt+Q 老板键隐藏静音 · F5 刷新</p>
       </div>
     </section>
   </aside>
 
   <div id="toast" class="toast hidden"></div>
+  <script src="./i18n.js"></script>
   <script src="./renderer.js"></script>
 </body>
 </html>

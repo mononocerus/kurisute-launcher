@@ -1,55 +1,6 @@
 'use strict';
 
-const fs = require('fs');
-const path = require('path');
-
-// 0. Early WASM memory capture hook (runs before Unity loader creates WASM memory, handles private closures)
-const WASM_CAPTURE_HOOK_SOURCE = `
-(function () {
-  try {
-    if (window.__crystalWasmHookInstalled) return;
-    const host = location.hostname || '';
-    if (!host.endsWith('.cloudfront.net') && host !== 'games.mofushippo.com') return;
-    window.__crystalWasmHookInstalled = true;
-
-    const recordMem = (exports) => {
-      try {
-        if (exports && exports.memory && exports.memory.buffer) {
-          const prev = window.__crystalCapturedWasmMemory;
-          if (!prev || exports.memory.buffer.byteLength >= prev.buffer.byteLength) {
-            window.__crystalCapturedWasmMemory = exports.memory;
-          }
-        }
-      } catch (_) {}
-    };
-
-    const origInst = WebAssembly.instantiate;
-    if (typeof origInst === 'function') {
-      WebAssembly.instantiate = function () {
-        const p = origInst.apply(this, arguments);
-        return Promise.resolve(p).then((res) => {
-          if (res && res.instance) recordMem(res.instance.exports);
-          else if (res && res.exports) recordMem(res.exports);
-          return res;
-        });
-      };
-    }
-
-    const origInstStream = WebAssembly.instantiateStreaming;
-    if (typeof origInstStream === 'function') {
-      WebAssembly.instantiateStreaming = function () {
-        const p = origInstStream.apply(this, arguments);
-        return Promise.resolve(p).then((res) => {
-          if (res && res.instance) recordMem(res.instance.exports);
-          return res;
-        });
-      };
-    }
-  } catch (e) {}
-})();
-`;
-
-// 0b. Performance & Power-Saving Optimizer (FPS limiter + DPR cap + live FPS telemetry)
+// 0. Performance & Power-Saving Optimizer (FPS limiter + DPR cap + live FPS telemetry)
 function buildPerfOptimizerSource(perfCfg) {
   const fgFps = Number(perfCfg && perfCfg.fgFps !== undefined ? perfCfg.fgFps : 30);
   const bgFps = Number(perfCfg && perfCfg.bgFps !== undefined ? perfCfg.bgFps : 15);
@@ -102,7 +53,7 @@ function buildPerfOptimizerSource(perfCfg) {
       function currentTargetFps() {
         if (state.ecoManual) return Math.min(state.bgFps || 15, 15);
         if (state.isBackground) return state.bgFps || 15;
-        return state.fgFps || 0; // 0 = unlimited
+        return state.fgFps || 0;
       }
 
       window.requestAnimationFrame = function (cb) {
@@ -217,9 +168,6 @@ function buildBorderlessSource(initialEnabled) {
     function applyStyles() {
       let style = document.getElementById(STYLE_ID);
       const iframe = findGameIframe();
-
-      // Safety: only hide outer DMM chrome AFTER the game iframe actually exists
-      // (so age-gate, login prompts, or region notices remain 100% visible!)
       if (!enabled || !iframe) {
         if (style) style.remove();
         if (iframe && iframe.dataset.crystalOrigStyle !== undefined) {
@@ -250,12 +198,9 @@ function buildBorderlessSource(initialEnabled) {
             overflow: hidden !important;
             background: #0d0f14 !important;
           }
-          body > *:not(.crystal-game-ancestor):not(#crystal-helper-outside) {
+          body > *:not(.crystal-game-ancestor):not(#__crystal-trans-overlay):not(#__crystal-game-toast) {
             display: none !important;
             visibility: hidden !important;
-          }
-          #crystal-helper-outside {
-            display: none !important;
           }
           .crystal-game-ancestor {
             position: static !important;
@@ -317,7 +262,7 @@ function buildBorderlessSource(initialEnabled) {
 `;
 }
 
-// 3. Inside DMM osapi gadget iframe & Unity WebGL iframe: ensure canvas fills 100% cleanly without white margins
+// 3. Inside DMM osapi gadget iframe & Unity WebGL iframe: lock exact 16:9 canvas without ghosting
 const GAME_IFRAME_FIT_SOURCE = `
 (function () {
   try {
@@ -387,68 +332,141 @@ const GAME_IFRAME_FIT_SOURCE = `
 })();
 `;
 
-// 4. Bridge that forwards crystal-cn-helper state to console with a structured prefix so main process reads it cleanly
-const CN_STATUS_BRIDGE_SOURCE = `
-(function () {
-  try {
-    const host = location.hostname || '';
-    if (host !== 'games.mofushippo.com' && !host.endsWith('.cloudfront.net')) return;
-    if (window.__crystalCnBridgeInstalled) return;
-    window.__crystalCnBridgeInstalled = true;
-    let lastJson = '';
-    setInterval(() => {
-      try {
-        if (window.CrystalCN && typeof window.CrystalCN.status === 'function') {
-          const st = window.CrystalCN.status();
-          const j = JSON.stringify({
-            phase: st.phase,
-            values: st.values,
-            writes: st.writes,
-            lastError: st.lastError,
-            scanElapsedMs: st.scanElapsedMs,
-            unityReady: !!(window.unityInstance || window.__crystalCapturedWasmMemory || st.heapBytes > 0)
-          });
-          if (j !== lastJson) {
-            lastJson = j;
-            console.info('__CRYSTAL_CN_STATUS__:' + j);
-          }
-        }
-      } catch (e) {}
-    }, 800);
-  } catch (e) {}
-})();
-`;
-
-function loadChineseHelperSource() {
-  const helperPath = path.join(__dirname, '..', 'assets', 'crystal-cn-helper.js');
-  try {
-    return fs.readFileSync(helperPath, 'utf8');
-  } catch (e) {
-    console.error('[GameScripts] Failed to read crystal-cn-helper.js:', e.message);
-    return '';
-  }
-}
-
-function buildCombinedInjectSource({ borderlessEnabled, chineseEnabled, performance }) {
-  const parts = [
-    WASM_CAPTURE_HOOK_SOURCE,
+function buildCombinedInjectSource({ borderlessEnabled, performance }) {
+  return [
     buildPerfOptimizerSource(performance || {}),
     ANTI_SUSPEND_SOURCE,
     buildBorderlessSource(borderlessEnabled),
     GAME_IFRAME_FIT_SOURCE
-  ];
-  if (chineseEnabled) {
-    const helper = loadChineseHelperSource();
-    if (helper) {
-      parts.push(helper);
-      parts.push(CN_STATUS_BRIDGE_SOURCE);
+  ].join('\n;\n');
+}
+
+// Build floating toast directly inside gameView so it is NEVER covered by WebContentsView
+function buildGameToastScript(message, kind = 'info', durationMs = 2800) {
+  const payload = JSON.stringify({ message: String(message || ''), kind, durationMs });
+  return `
+(function () {
+  try {
+    var d = ${payload};
+    var existing = document.getElementById('__crystal-game-toast');
+    if (existing) existing.remove();
+    if (window.__crystalGameToastTimer) {
+      clearTimeout(window.__crystalGameToastTimer);
+      window.__crystalGameToastTimer = null;
     }
-  }
-  return parts.join('\n;\n');
+    if (!d.message) return;
+
+    var border = d.kind === 'error' ? 'rgba(239,68,68,0.85)' : (d.kind === 'busy' ? 'rgba(59,130,246,0.9)' : 'rgba(59,130,246,0.65)');
+    var color = d.kind === 'error' ? '#fecaca' : '#f8fafc';
+    var el = document.createElement('div');
+    el.id = '__crystal-game-toast';
+    el.textContent = d.message;
+    el.style.cssText =
+      'position:fixed;top:12px;left:50%;transform:translateX(-50%);z-index:2147483647;' +
+      'background:rgba(15,23,42,0.94);color:' + color + ';border:1px solid ' + border + ';' +
+      'border-radius:999px;padding:6px 16px;font-size:12px;font-weight:500;' +
+      'font-family:"Microsoft YaHei UI","Segoe UI",system-ui,sans-serif;' +
+      'box-shadow:0 4px 16px rgba(0,0,0,0.55);pointer-events:none;white-space:nowrap;' +
+      'max-width:86vw;overflow:hidden;text-overflow:ellipsis;';
+    (document.body || document.documentElement).appendChild(el);
+    if (d.durationMs > 0) {
+      window.__crystalGameToastTimer = setTimeout(function () {
+        try { el.remove(); } catch (_) {}
+      }, d.durationMs);
+    }
+  } catch (e) {}
+})();
+`;
+}
+
+// Build in-place full-screen translation overlay injected onto gameView mainFrame
+function buildTranslationOverlayScript(items, lang) {
+  const count = items.length;
+  const hint = lang === 'en'
+    ? `Translated ${count} lines (saved) · F8 / Click: Original · F7: Delete & Retry`
+    : `已译 ${count} 处（默认已保存）· 按 F8 / 点击恢复原文 · 按 F7 删除重译`;
+  const payload = JSON.stringify({ items, hint });
+  return `
+(function () {
+  try {
+    var toast = document.getElementById('__crystal-game-toast');
+    if (toast) toast.remove();
+    var existing = document.getElementById('__crystal-trans-overlay');
+    if (existing) existing.remove();
+    var data = ${payload};
+    var root = document.createElement('div');
+    root.id = '__crystal-trans-overlay';
+    root.style.cssText = 'position:fixed;inset:0;z-index:2147483647;background:rgba(10,14,22,0.22);cursor:pointer;font-family:"Microsoft YaHei UI","Segoe UI",system-ui,sans-serif;user-select:none;';
+
+    var banner = document.createElement('div');
+    banner.textContent = data.hint;
+    banner.style.cssText = 'position:fixed;top:10px;left:50%;transform:translateX(-50%);background:rgba(15,23,42,0.94);color:#93c5fd;border:1px solid rgba(59,130,246,0.7);border-radius:999px;padding:5px 15px;font-size:12px;box-shadow:0 4px 14px rgba(0,0,0,0.5);pointer-events:none;white-space:nowrap;';
+    root.appendChild(banner);
+
+    var vh = window.innerHeight || 720;
+    for (var i = 0; i < data.items.length; i++) {
+      var it = data.items[i];
+      var tag = document.createElement('div');
+      var lc = Math.max(1, it.lineCount || 1);
+      var pxLineH = Math.max(12, Math.round((it.h / lc) * vh));
+      var fontSize = Math.max(12, Math.min(20, Math.round(pxLineH * 0.74)));
+      var leftPct = Math.max(0.5, Math.min(88, it.x * 100));
+      var topPct = Math.max(1, Math.min(94, it.y * 100));
+      tag.textContent = it.translated;
+      if (lc >= 2) {
+        var boxW = Math.min(86, Math.max(it.w * 100, 20));
+        var boxMinH = Math.max(24, Math.round(it.h * vh));
+        tag.style.cssText =
+          'position:fixed;' +
+          'left:' + leftPct.toFixed(2) + '%;' +
+          'top:' + topPct.toFixed(2) + '%;' +
+          'width:' + boxW.toFixed(2) + '%;' +
+          'min-height:' + boxMinH + 'px;' +
+          'display:flex;align-items:flex-start;' +
+          'padding:5px 9px;box-sizing:border-box;' +
+          'font-size:' + fontSize + 'px;line-height:1.38;font-weight:500;' +
+          'color:#f8fafc;background:rgba(15,20,32,0.93);' +
+          'border:1px solid rgba(96,165,250,0.62);border-radius:6px;' +
+          'box-shadow:0 3px 10px rgba(0,0,0,0.58);' +
+          'word-break:break-word;pointer-events:none;';
+      } else {
+        tag.style.cssText =
+          'position:fixed;' +
+          'left:' + leftPct.toFixed(2) + '%;' +
+          'top:' + topPct.toFixed(2) + '%;' +
+          'min-width:' + Math.min(52, it.w * 100).toFixed(2) + '%;' +
+          'max-width:52%;' +
+          'min-height:' + Math.max(18, pxLineH) + 'px;' +
+          'display:inline-flex;align-items:center;' +
+          'padding:2px 6px;box-sizing:border-box;' +
+          'font-size:' + fontSize + 'px;line-height:1.25;font-weight:500;' +
+          'color:#f8fafc;background:rgba(15,20,32,0.92);' +
+          'border:1px solid rgba(96,165,250,0.6);border-radius:5px;' +
+          'box-shadow:0 2px 8px rgba(0,0,0,0.55);' +
+          'word-break:break-word;pointer-events:none;';
+      }
+      root.appendChild(tag);
+    }
+
+    var close = function () {
+      try { root.remove(); } catch (_) {}
+      window.removeEventListener('keydown', onKey, true);
+    };
+    var onKey = function (e) {
+      if (e.key === 'Escape') { close(); e.preventDefault(); }
+    };
+    root.addEventListener('click', close);
+    window.addEventListener('keydown', onKey, true);
+    (document.body || document.documentElement).appendChild(root);
+  } catch (e) {}
+})();
+`;
 }
 
 module.exports = {
   ANTI_SUSPEND_SOURCE,
   buildBorderlessSource,
-  buildCombinedInjectSource
+  buildCombinedInjectSource,
+  buildGameToastScript,
+  buildTranslationOverlayScript
 };

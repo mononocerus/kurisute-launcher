@@ -1,7 +1,7 @@
 {
   "name": "kurisute-launcher",
-  "version": "1.0.1",
-  "description": "DMM《クリステの遺宝X》（克里斯蒂的遗宝X）增强登陆器：登录期自动代理/进游戏直连、去白边、同盘缓存与 FPS 降温省电",
+  "version": "1.1.0",
+  "description": "Enhanced Windows desktop launcher for DMM クリステの遺宝X (Kurisute no Ihou X) — borderless 16:9 view, auto-disconnect login proxy, built-in CN font fix, English UI & F8/F7 screen translator (Beta), portable cache, and FPS power-saving.",
   "main": "src/main.js",
   "author": "mononocerus",
   "license": "MIT",
@@ -15,7 +15,8 @@
     "build": "electron-builder --win portable"
   },
   "dependencies": {
-    "js-yaml": "^4.1.0"
+    "js-yaml": "^4.1.0",
+    "opencc-js": "^1.4.2"
   },
   "devDependencies": {
     "electron": "^33.3.1",
@@ -42,6 +43,10 @@
         "filter": [
           "**/*"
         ]
+      },
+      {
+        "from": "src/assets/ocr-lines.ps1",
+        "to": "assets/ocr-lines.ps1"
       }
     ],
     "win": {

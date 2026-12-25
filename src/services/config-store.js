@@ -27,8 +27,13 @@ const DEFAULT_CONFIG = {
     forceLongCache: true,
     maxSizeGB: 6
   },
-  chinese: {
-    enabled: true
+  appLanguage: 'zh', // 'zh' (CN UI + built-in CN + image F8) | 'orig' (CN UI + JP orig + F8) | 'en' (EN UI + EN game UI & JP story + F8)
+  zhStyle: 'sc',     // 'sc' (Simplified CN + built-in font fix) | 'tw' (Traditional CN via OpenCC)
+  translator: {
+    engine: 'free', // 'free' | 'openai'
+    apiUrl: '',
+    apiKey: '',
+    model: 'deepseek-chat'
   },
   performance: {
     fgFps: 30,       // 0 = 不限, 60, 45, 30
