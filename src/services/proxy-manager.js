@@ -185,9 +185,9 @@ class ProxyManager {
     this.onStatusChange(this.getStatus());
   }
 
-  async _fetchOnce(url, useElectronNet, userAgent) {
+  async _fetchOnce(url, useElectronNet, userAgent, timeoutMs = 15000) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 15000);
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const fetchFn = (useElectronNet && electronNet && typeof electronNet.fetch === 'function')
         ? electronNet.fetch
@@ -207,8 +207,7 @@ class ProxyManager {
     }
   }
 
-  async _applyParsedSubscription(rawText, sourceUrl = null) {
-    const { rawProxies, nodes } = parseSubscriptionContent(rawText);
+  async _applyParsedSubscription({ rawProxies, nodes }, sourceUrl = null) {
 
     const cfg = this.configStore.get().proxy;
     let selectedNode = cfg.selectedNode;
@@ -227,7 +226,7 @@ class ProxyManager {
 
     this.configStore.update({ proxy: patch });
     this.lastError = '';
-    this._log(`订阅解析成功：共 ${nodes.length} 个节点（日本节点 ${nodes.filter(n => n.isJapan).length} 个），默认选中：${selectedNode}`);
+    this._log(`订阅解析成功：共 ${nodes.length} 个节点（日本节点 ${nodes.filter(n => n.isJapan).length} 个）`);
 
     if (this.mihomoRunning) {
       await this.startMihomo();
@@ -237,7 +236,7 @@ class ProxyManager {
   }
 
   async importRawSubscription(rawText) {
-    return this._applyParsedSubscription(rawText, null);
+    return this._applyParsedSubscription(parseSubscriptionContent(rawText), null);
   }
 
   async fetchSubscription(url) {
@@ -248,6 +247,8 @@ class ProxyManager {
     this._log(`正在拉取机场订阅...`);
 
     const attempts = [
+      { net: true, ua: 'mihomo/1.19.36', label: '系统网络+Mihomo' },
+      { net: false, ua: 'FlClash', label: '直连+FlClash' },
       { net: true, ua: 'ClashforWindows/0.20.39', label: '系统网络+ClashFW' },
       { net: false, ua: 'ClashforWindows/0.20.39', label: '直连+ClashFW' },
       { net: true, ua: 'clash.meta', label: '系统网络+ClashMeta' },
@@ -257,23 +258,36 @@ class ProxyManager {
     ];
 
     let lastErr = '';
+    let best = null;
+    const deadline = Date.now() + 35000;
     for (const att of attempts) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
       try {
-        const res = await this._fetchOnce(targetUrl, att.net, att.ua);
-        if (res.ok && res.text && res.text.trim()) {
-          try {
-            const parsed = await this._applyParsedSubscription(res.text, targetUrl);
-            this._log(`拉取成功 (${att.label})`);
-            return parsed;
-          } catch (parseErr) {
-            lastErr = `${att.label}: ${parseErr.message}`;
-          }
-        } else {
-          lastErr = `${att.label}: HTTP ${res.status} ${res.statusText || ''}`.trim();
+        const res = await this._fetchOnce(targetUrl, att.net, att.ua, Math.min(remaining, best ? 4000 : 12000));
+        if (!res.ok) {
+          lastErr = att.label + ': HTTP ' + res.status;
+          if (res.status === 429) break;
+          continue;
         }
+        const parsed = parseSubscriptionContent(res.text);
+        const jp = parsed.nodes.filter(n => n.isJapan).length;
+        this._log(`${att.label}: 共 ${parsed.nodes.length} 个节点，日本 ${jp} 个`);
+        if (jp) {
+          best = parsed;
+          break;
+        }
+        if (!best || parsed.nodes.length > best.nodes.length) best = parsed;
       } catch (err) {
-        lastErr = `${att.label}: ${err.message}`;
+        lastErr = att.label + (err.name === 'AbortError' ? ': 超时' : ': 网络或订阅格式异常');
       }
+    }
+    if (best) {
+      const cfg = this.configStore.get().proxy;
+      if (cfg.subscriptionUrl === targetUrl && cfg.nodes?.some(n => n.isJapan) && !best.nodes.some(n => n.isJapan)) {
+        throw new Error('本次未识别到日本节点，已保留原订阅节点');
+      }
+      return this._applyParsedSubscription(best, targetUrl);
     }
 
     const finalMsg = `订阅拉取失败（机场返回限制：${lastErr}）。可点右侧“导入文件”直接导入你 Clash 里的配置文件，或切换“本机端口”模式。`;

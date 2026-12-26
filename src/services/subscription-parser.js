@@ -168,13 +168,35 @@ function parseHysteria2Uri(uri) {
   return proxy;
 }
 
+function parseAnyTlsUri(line) {
+  const u = new URL(line);
+  const params = u.searchParams;
+  const server = u.hostname.replace(/^\[|\]$/g, '');
+  const port = Number(u.port || 443);
+  if (!server || !port || !u.username || u.password) return null;
+  const insecure = params.get('insecure') ?? params.get('allowInsecure') ?? params.get('skip-cert-verify');
+  const proxy = {
+    name: u.hash ? decodeURIComponent(u.hash.slice(1)) : `${server}:${port}`,
+    type: 'anytls', server, port, password: decodeURIComponent(u.username),
+    'skip-cert-verify': /^(1|true)$/i.test(insecure)
+  };
+  const sni = params.get('sni') || params.get('serverName');
+  const fp = params.get('fp') || params.get('client-fingerprint');
+  const alpn = (params.get('alpn') || '').split(',').map(x => x.trim()).filter(Boolean);
+  if (sni) proxy.sni = sni;
+  if (fp) proxy['client-fingerprint'] = fp;
+  if (alpn.length) proxy.alpn = alpn;
+  return proxy;
+}
+
 function parseUriLines(text) {
   const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
   const proxies = [];
   for (const line of lines) {
     try {
       let p = null;
-      if (line.startsWith('vmess://')) p = parseVmessUri(line);
+      if (/^anytls:\/\//i.test(line)) p = parseAnyTlsUri(line);
+      else if (line.startsWith('vmess://')) p = parseVmessUri(line);
       else if (line.startsWith('ss://')) p = parseSsUri(line);
       else if (line.startsWith('trojan://')) p = parseTrojanUri(line);
       else if (line.startsWith('vless://')) p = parseVlessUri(line);
@@ -198,7 +220,7 @@ function deduplicateNames(proxies) {
   });
 }
 
-function parseSubscriptionContent(rawText) {
+function parseSubscriptionContent(rawText, allowBase64 = true) {
   const text = String(rawText || '').trim();
   if (!text) throw new Error('订阅返回内容为空');
 
@@ -216,16 +238,16 @@ function parseSubscriptionContent(rawText) {
     proxies = parseUriLines(text);
   }
 
-  // 3. Try Base64-decoded URI list
-  if (proxies.length === 0) {
+  // Decode at most once, including Base64-wrapped YAML.
+  if (allowBase64 && proxies.length === 0) {
     try {
       const decoded = decodeBase64Flexible(text);
-      proxies = parseUriLines(decoded);
+      return parseSubscriptionContent(decoded, false);
     } catch (_) {}
   }
 
   if (proxies.length === 0) {
-    throw new Error('未能解析出有效节点（支持 Clash YAML 和 Base64/v2ray/SS/Trojan/VLESS/Hysteria2 订阅）');
+    throw new Error('未能解析出有效节点（支持 Clash YAML 和 Base64/v2ray/SS/Trojan/VLESS/Hysteria2/AnyTLS 订阅）');
   }
 
   const deduped = deduplicateNames(proxies);

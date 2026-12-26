@@ -241,6 +241,7 @@ class AutoRunner {
     this.getGameView = getGameView;
     // v2.0.0 main only forwards binary packets to the trackers.
     this.lastPacketSource = new Map();
+    this.battleEntries = 0;
     require('./tower-helper').bindBattleRunner(this);
     this.showToast = showToast || (() => {});
     this.onStateChange = onStateChange || (() => {});
@@ -338,6 +339,7 @@ class AutoRunner {
   }
 
   emitEvent(name, data = {}) {
+    if (name === 'stage_entered' || name === 'stage_start' || name === 'enter_level_') this.battleEntries++;
     if (!this.running && name !== 'msg97') return;
     for (let i = this.waiters.length - 1; i >= 0; i--) {
       const w = this.waiters[i];
@@ -576,6 +578,9 @@ class AutoRunner {
         ? this.growthTracker.getStaminaInventory()
         : { known: false, limitedBatches: [], normalSmallCount: 0, currentStamina: null };
 
+      if (!inv.known || !Number.isFinite(inv.currentStamina)) {
+        throw new Error('库存或体力未同步，已暂停补药');
+      }
       // Hard 999 stamina overflow guard (stop eating if +30 would overflow 999!)
       if (inv.currentStamina !== null && inv.currentStamina + 30 > 995) {
         this.log(`[Stamina] curStamina=${inv.currentStamina} near 999 cap, stop batch eating (ate ${ateThisVisit})`);
@@ -585,11 +590,11 @@ class AutoRunner {
       let chosenKind = null; // 'limited' | 'normal'
       let slotIdx = -1;
 
-      if (sp.usedLimited < sp.maxLimited && (inv.limitedBatches.length > 0 || !inv.known)) {
+      if (sp.usedLimited < sp.maxLimited && inv.limitedBatches.length > 0) {
         chosenKind = 'limited';
         slotIdx = 0; // Earliest expiring limited potion is always Slot 0
-      } else if (sp.usedNormal < sp.maxNormal && (inv.normalSmallCount > 0 || !inv.known)) {
-        const normalIdx = inv.known ? inv.limitedBatches.length : 0;
+      } else if (sp.usedNormal < sp.maxNormal && inv.normalSmallCount > 0) {
+        const normalIdx = inv.limitedBatches.length;
         if (normalIdx >= 0 && normalIdx <= 2) {
           chosenKind = 'normal';
           slotIdx = normalIdx;
@@ -612,6 +617,14 @@ class AutoRunner {
       await sleep(1250);
       this.checkAlive(token);
 
+      const field = chosenKind === 'limited' ? 'limitedTotal' : 'normalSmallCount';
+      for (let poll = 0; ; poll++) {
+        const fresh = this.growthTracker.getStaminaInventory();
+        if (fresh.known && fresh[field] < inv[field]) break;
+        if (poll >= 28) throw new Error('未确认药水库存减少，已停止以避免重复用药');
+        await sleep(250);
+        this.checkAlive(token);
+      }
       if (chosenKind === 'limited') sp.usedLimited++;
       else sp.usedNormal++;
       ateThisVisit++;
@@ -1342,6 +1355,44 @@ class AutoRunner {
     }
   }
 
+  // Only a confirmed entry or a verified shortage ends the retry decision.
+  async retryRepeatStage(token, stageId) {
+    const entry = this.battleEntries;
+    const cost = this.growthTracker?.getStageMeta(stageId)?.stamina;
+    const entered = () => this.battleEntries !== entry || this.inSettlement;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      this.checkAlive(token);
+      if (entered()) return true;
+      try {
+        await this.repeatUntilEvent(token, {
+          actionFn: () => this.clickNorm(COORDS.resultRetry, 'resultRetry'),
+          predicate: n => n === 'stage_entered' || n === 'stage_start' || n === 'enter_level_' || n === 'stage_result',
+          intervalMs: 5000, maxAttempts: 1, label: 'retry_battle'
+        });
+        return true;
+      } catch (e) {
+        if (e.message !== 'TIMEOUT:retry_battle') throw e;
+      }
+      const ui = await this.detectSettlementOutcomeUi();
+      this.checkAlive(token);
+      if (entered()) return true;
+      if (ui.ui !== 'WIN_READY') {
+        // A transition may already be underway. Never click exit on a loading screen.
+        await this.waitFor(n => n === 'stage_start' || n === 'stage_entered' || n === 'stage_result', 30000, 'repeat_transition');
+        return true;
+      }
+      const current = this.growthTracker?.getStaminaInventory().currentStamina;
+      const known = Number.isFinite(current) && Number.isFinite(cost) && cost > 0;
+      if (known && current < cost) return false;
+      if (attempt === 3) {
+        throw new Error(known
+          ? `再战未响应，剩余体力 ${current}，单场消耗 ${cost}，已暂停`
+          : '再战未响应，无法确认体力或关卡消耗，已暂停');
+      }
+      this.notify('[重复战斗] 尚未确认进场，正在重试…', 'busy', 2000);
+    }
+  }
+
   // ==================== Mode 3: Repeat Current Battle (Runs until stamina & potion budget exhausted) ====================
   async startRepeatBattle(options = {}) {
     if (this.running) {
@@ -1448,26 +1499,13 @@ class AutoRunner {
 
         const repeatStageId = this.currentStageId || (this.growthTracker && this.growthTracker.currentStageId) || '';
         this.notify(`[重复战斗] 已胜利 ${this.wins} 场，点击「再来一遍」...`, 'busy', 3000);
-        let enteredNext = false;
-        try {
-          await this.repeatUntilEvent(token, {
-            actionFn: async () => {
-              await this.clickNorm(COORDS.resultRetry, 'resultRetry');
-            },
-            predicate: (n) => n === 'msg3039' || n === 'stage_prepare' || n === 'stage_entered' || n === 'stage_start',
-            intervalMs: 2200,
-            maxAttempts: 2,
-            label: 'retry_battle'
-          });
-          enteredNext = true;
-        } catch (retryErr) {
-          if (retryErr.message === 'STOPPED') throw retryErr;
-          // Hit "体力不足，请先进行体力恢复" toast on WIN!! screen!
+        if (!(await this.retryRepeatStage(token, repeatStageId))) {
+          this.checkAlive(token);
           const sp = this.staminaPolicy;
           const hasBudget = sp && sp.enabled && (sp.usedLimited < sp.maxLimited || sp.usedNormal < sp.maxNormal);
           if (!hasBudget) {
             await this.clickNorm(COORDS.resultExit, 'resultExit_done').catch(() => {});
-            this.stop(`体力与体力药已用完，重复战斗完成（共胜利 ${this.wins} 场，失败 ${this.defeats} 场）`);
+            this.stop(`剩余体力不足一场且无补药额度，重复战斗完成（共胜利 ${this.wins} 场，失败 ${this.defeats} 场）`);
             return;
           }
           if (!repeatStageId || !/^5[123]\d{5}$/.test(repeatStageId)) {
@@ -1518,9 +1556,7 @@ class AutoRunner {
             maxAttempts: 6,
             label: 'refind_start_battle'
           });
-          enteredNext = true;
         }
-        if (!enteredNext) throw new Error('TIMEOUT:retry_battle');
       }
     } catch (e) {
       if (e.message !== 'STOPPED') {
