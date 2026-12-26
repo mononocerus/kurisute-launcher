@@ -224,6 +224,7 @@ class QuestHelper {
     try {
       const buf = Buffer.from(base64Body, 'base64');
       const parsed = extractQuestsFromProto(buf);
+      if (msgId === 1024 && parsed.size) this.quests.clear();
       for (const [id, q] of parsed.entries()) {
         this.quests.set(id, q);
       }

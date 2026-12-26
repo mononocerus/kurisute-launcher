@@ -401,6 +401,13 @@ class GrowthTracker {
       } catch (_) {}
     }
 
+    if (msgId === 101) {
+      this.currentStamina = null;
+      this.currentStageId = '';
+      this.staminaBag.clear();
+      this.staminaBagKnown = false;
+      this.charSnapshots.clear();
+    }
     if (msgId === 3039 || msgId === 3053) {
       const m = buf.toString('latin1').match(/(51|52|53|88|96)\d{5}/);
       if (m) this.currentStageId = m[0];
@@ -415,6 +422,9 @@ class GrowthTracker {
           const sub = decodeProtoFields(f.buf);
           const sf = sub.find((x) => x.fn === 7 && x.wt === 0);
           if (sf) this.currentStamina = sf.val;
+          else if (sub.some(x => x.fn === 11 && x.val > 0) && sub.some(x => x.fn === 8 && x.wt === 0)) {
+            this.currentStamina = 0;
+          }
         }
       }
     }
@@ -422,11 +432,13 @@ class GrowthTracker {
     if (msgId === 101 || msgId === 1020) {
       const bag = extractStaminaBag(buf);
       if (bag.size > 0) {
+        const consumed = [...bag].some(([id, count]) =>
+          (id.startsWith('2412') || id === '24110001') && this.staminaBag.get(id) > count);
         for (const [itemId, cnt] of bag.entries()) {
           this.staminaBag.set(itemId, cnt);
         }
         this.staminaBagKnown = true;
-        if (msgId === 1020 && this.currentStamina !== null) {
+        if (msgId === 1020 && consumed && this.currentStamina !== null) {
           this.currentStamina = Math.min(999, this.currentStamina + 30);
         }
         this._notify();

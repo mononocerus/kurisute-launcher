@@ -239,6 +239,9 @@ function isLosePurple(r, g, b) {
 class AutoRunner {
   constructor({ getGameView, showToast, onStateChange, growthTracker, log }) {
     this.getGameView = getGameView;
+    // v2.0.0 main only forwards binary packets to the trackers.
+    this.lastPacketSource = new Map();
+    require('./tower-helper').bindBattleRunner(this);
     this.showToast = showToast || (() => {});
     this.onStateChange = onStateChange || (() => {});
     this.growthTracker = growthTracker || null;
@@ -382,9 +385,17 @@ class AutoRunner {
     throw new Error(`TIMEOUT:${label}`);
   }
 
-  onApiResponse(bodyText) {
-    const msgId = extractMsgIdFromBody(bodyText);
-    if (!msgId) return;
+  onApiResponse(bodyText, binaryId = 0) {
+    const rawId = binaryId || extractMsgIdFromBody(bodyText);
+    if (!rawId || typeof bodyText !== "string") return;
+    const msgId = rawId === 2202 ? 97 : rawId === 3075 ? 3090 : rawId;
+    if (![97, 3090, 3039, 3031, 3051, 3033, 3053, 3035, 3055].includes(msgId)) return;
+    const now = Date.now();
+    const prev = this.lastPacketSource.get(msgId);
+    // Ignore the second transport's copy, but allow a richer binary progress snapshot.
+    const progress = msgId === 97 || msgId === 3090;
+    if (prev && prev.binary !== !!binaryId && now - prev.at < 800 && !(progress && binaryId)) return;
+    this.lastPacketSource.set(msgId, { binary: !!binaryId, at: now });
 
     if (msgId === 97) {
       const parsed = parseActivityMsg97(bodyText);
@@ -393,7 +404,8 @@ class AutoRunner {
         this.emitEvent('msg97', parsed);
       }
     } else if (msgId === 3090) {
-      const ids = bodyText.match(/880\d{4}/g) || [];
+      const ids = [...new Set(bodyText.match(/8800\d[0-4]\d/g) || [])];
+      if (!ids.length) return;
       this.towerClearedCount = ids.length;
       this.emitEvent('msg3090', { cleared: ids.length });
     } else if (msgId === 3039) {

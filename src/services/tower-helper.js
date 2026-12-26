@@ -8,7 +8,7 @@ const path = require('path');
  * - Reads current tower Boss floor challenges & all character metadata directly from local game `table` bundle
  *   (auto-adapts to every future tower rotation without needing hot-patches!).
  * - Reads player's owned characters (level + combat power) from lossless MsgId=101 & 3035/3055.
- * - Reads player's per-floor 5-star completion bits from MsgId=3090 so already-full-star floors & satisfied conditions are filtered out!
+ * - Reads player's per-floor 5-star completion bits from MsgId=3075 (legacy CDP 3090) so already-full-star floors & satisfied conditions are filtered out!
  */
 
 const JOB_NAMES_LANG = {
@@ -267,6 +267,35 @@ function loadTableMetadata(dataDir) {
   return { charsMeta, bossFloors };
 }
 
+// The hot-updateable services share the single game view owned by the launcher.
+let battleRunner;
+function bindBattleRunner(runner) { battleRunner = runner; }
+
+function starBits(fields, depth = 0) {
+  for (const { buf } of fields) {
+    if (!buf) continue;
+    if (buf.length === 5 && buf.every(x => x <= 1)) return [...buf];
+    if (depth < 2 && buf.length >= 7) {
+      const nested = starBits(decodeProtoFields(buf), depth + 1);
+      if (nested) return nested;
+    }
+  }
+  return null;
+}
+
+function towerRows(buf, rows = new Map(), depth = 0) {
+  const fields = decodeProtoFields(buf);
+  const id = fields.find(f => f.fn === 1 && f.buf?.length === 7)?.buf.toString('latin1');
+  if (id && /^8800\d[0-4]\d$/.test(id)) {
+    const bits = starBits(fields);
+    const count = fields.find(f => f.fn === 2 && f.wt === 0 && f.val <= 5)?.val;
+    rows.set(id, { starCount: count ?? (bits ? bits.filter(Boolean).length : 0), bits });
+  } else if (depth < 6) {
+    for (const f of fields) if (f.buf?.length >= 9) towerRows(f.buf, rows, depth + 1);
+  }
+  return rows;
+}
+
 class TowerHelper {
   constructor({ dataDir }) {
     this.dataDir = dataDir;
@@ -291,6 +320,32 @@ class TowerHelper {
     } catch (_) {
       return;
     }
+    if (msgId === 101) {
+      this.ownedChars.clear();
+      this.floorStars.clear();
+      this.binaryProgress = false;
+      if (battleRunner) {
+        battleRunner.towerClearedCount = battleRunner.activityProgress = null;
+        battleRunner.currentStageId = '';
+        battleRunner.lastPacketSource.clear();
+      }
+    }
+    if ([97, 2202, 3075, 3090, 3031, 3033, 3035, 3039, 3051, 3053, 3055].includes(msgId)) {
+      battleRunner?.onApiResponse(buf.toString('latin1'), msgId);
+    }
+    if (msgId === 3075 || msgId === 3090) {
+      const rows = towerRows(buf);
+      if (rows.size) {
+        this.binaryProgress = true;
+        for (const [id, row] of rows) {
+          const prev = this.floorStars.get(id);
+          if (!row.bits && prev?.bits && prev.starCount === row.starCount) row.bits = prev.bits;
+          this.floorStars.set(id, row);
+        }
+        this.refreshOverlay();
+      }
+      return;
+    }
     if (msgId === 101 || msgId === 3035 || msgId === 3055) {
       const found = extractOwnedChars(buf);
       for (const [id, info] of found.entries()) {
@@ -301,11 +356,23 @@ class TowerHelper {
           power: info.power || (prev ? prev.power : 0)
         });
       }
+      if (msgId === 101) this.refreshOverlay();
     }
   }
 
+  async refreshOverlay() {
+    if (!this.overlayLang) return;
+    try {
+      const frame = battleRunner?.getGameView()?.webContents?.mainFrame;
+      if (!frame) return;
+      const data = this.getOverlayPayload(this.overlayLang);
+      await frame.executeJavaScript("document.getElementById('__crystal-tower-helper')?.updateProgress?.(" +
+        JSON.stringify(data) + ")");
+    } catch (_) { /* frame navigated */ }
+  }
+
   onTowerProgressBody(bodyText) {
-    if (!bodyText || typeof bodyText !== 'string') return;
+    if (this.binaryProgress || typeof bodyText !== 'string' || !/^\x08(?:\x83|\u0192|\x92)\x18/.test(bodyText)) return;
     // Parse Boss floor star bits from MsgId=3090:
     // e.g. \n\x078800109\x10\x04\x18\x01...\x05\x01\x01\x01\x01\x00
     const re = /\n\x07(88001\d\d)(?:\x10([\x00-\x05]))?\x18\x01(?:.{0,4}\x05([\x00\x01]{5}))?/g;
@@ -316,9 +383,11 @@ class TowerHelper {
       const bits = m[3] ? Array.from(m[3]).map((ch) => ch.charCodeAt(0)) : null;
       this.floorStars.set(stageId, { starCount, bits });
     }
+    if (this.floorStars.size) this.refreshOverlay();
   }
 
   getOverlayPayload(lang = 'zh') {
+    this.overlayLang = lang;
     if (this.charsMeta.size === 0 || this.bossFloors.size === 0) {
       this.reloadTable();
     }
@@ -385,6 +454,7 @@ class TowerHelper {
 
     return {
       lang,
+      synced: [...this.floorStars.keys()].some(id => sortedFloors.some(f => f.stageId.slice(0, 5) === id.slice(0, 5))),
       ownedCount: ownedList.length,
       floors
     };
@@ -449,15 +519,33 @@ function buildTowerOverlayScript(payload, lang = 'zh') {
     sel.style.cssText =
       'width:100%;padding:5px 8px;border-radius:6px;background:#0f172a;color:#f8fafc;' +
       'border:1px solid #334155;font-size:12px;outline:none;';
-    data.floors.forEach(function (f, i) {
+    var status = document.createElement('div');
+    status.style.cssText = 'font-size:12px;margin-bottom:6px;';
+    ctrl.appendChild(status);
+    function updateProgress(next) {
+      var previous = data.floors[Number(sel.value)]?.floor;
+      Object.assign(data, next);
+      status.style.color = data.synced ? '#86efac' : '#fcd34d';
+      status.textContent = !data.synced
+        ? (isJa ? '未同期 · 塔の階層一覧を開いてください' : isEn ? 'Not synced · Open the tower floor list' : '进度未同步 · 请进入爬塔选层界面')
+        : !data.floors.length ? (isJa ? '全階層で満星達成' : isEn ? 'All floors at full stars' : '所有挑战层均已满星')
+        : (isJa ? '進捗同期済み' : isEn ? 'Progress synced' : '爬塔进度已同步');
+      sel.hidden = !data.floors.length;
+      sel.innerHTML = '';
+      body.innerHTML = '';
+      data.floors.forEach(function (f, i) {
       var opt = document.createElement('option');
+      var stars = data.synced ? f.starsEarned : '?';
       opt.value = String(i);
       var tag = f.hasJobLimit ? (txt.limitPrefix + f.requiredJobNames.join('/')) : '';
       opt.textContent = isJa
-        ? ('第 ' + f.floor + ' 階 (' + f.starsEarned + '/' + f.totalStars + '★' + tag + ')')
-        : (isEn ? ('Floor ' + f.floor + ' (' + f.starsEarned + '/' + f.totalStars + '★' + tag + ')') : ('第 ' + f.floor + ' 层 (' + f.starsEarned + '/' + f.totalStars + '★' + tag + ')'));
+        ? ('第 ' + f.floor + ' 階 (' + stars + '/' + f.totalStars + '★' + tag + ')')
+        : (isEn ? ('Floor ' + f.floor + ' (' + stars + '/' + f.totalStars + '★' + tag + ')') : ('第 ' + f.floor + ' 层 (' + stars + '/' + f.totalStars + '★' + tag + ')'));
       sel.appendChild(opt);
-    });
+      });
+      sel.value = String(Math.max(0, data.floors.findIndex(f => f.floor === previous)));
+      renderFloor(Number(sel.value));
+    }
     ctrl.appendChild(sel);
     root.appendChild(ctrl);
 
@@ -509,7 +597,8 @@ function buildTowerOverlayScript(payload, lang = 'zh') {
     }
 
     sel.addEventListener('change', function () { renderFloor(Number(sel.value) || 0); });
-    renderFloor(0);
+    root.updateProgress = updateProgress;
+    updateProgress(data);
 
     // Drag support
     var dragging = false, sx = 0, sy = 0, ox = 12, oy = 12;
@@ -532,4 +621,4 @@ function buildTowerOverlayScript(payload, lang = 'zh') {
 `;
 }
 
-module.exports = { TowerHelper, buildTowerOverlayScript, loadTableMetadata };
+module.exports = { bindBattleRunner, TowerHelper, buildTowerOverlayScript, loadTableMetadata };

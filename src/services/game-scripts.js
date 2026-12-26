@@ -342,7 +342,7 @@ const GAME_PROTO_OBSERVER_SOURCE = `
     if (window.__crystalProtoObserverInstalled) return;
     window.__crystalProtoObserverInstalled = true;
 
-    const WATCH_IDS = { 101: 1, 1020: 1, 1024: 1, 1025: 1, 1026: 1, 1046: 1, 1068: 1, 3035: 1, 3055: 1, 3039: 1, 3053: 1 };
+    const WATCH_IDS = { 101: 1, 1020: 1, 1024: 1, 1025: 1, 1026: 1, 1046: 1, 1068: 1, 2202: 1, 3075: 1, 97: 1, 3090: 1, 3031: 1, 3033: 1, 3051: 1, 3035: 1, 3055: 1, 3039: 1, 3053: 1 };
     function readMsgId(u8) {
       if (!u8 || u8.length < 2 || u8[0] !== 8) return 0;
       let r = 0, s = 0, i = 1;
@@ -371,14 +371,20 @@ const GAME_PROTO_OBSERVER_SOURCE = `
       } catch (_) {}
     }
 
+    function isGameRequest(input) {
+      try {
+        const url = new URL(input, location.href);
+        return url.hostname === 'games.mofushippo.com' && url.pathname.startsWith('/game');
+      } catch (_) { return false; }
+    }
     const origOpen = XMLHttpRequest.prototype.open;
     const origSend = XMLHttpRequest.prototype.send;
     XMLHttpRequest.prototype.open = function (method, url) {
-      this.__crystalUrl = typeof url === 'string' ? url : String(url || '');
+      this.__crystalGameRequest = isGameRequest(url);
       return origOpen.apply(this, arguments);
     };
     XMLHttpRequest.prototype.send = function () {
-      if (this.__crystalUrl && this.__crystalUrl.indexOf('games.mofushippo.com/game') !== -1) {
+      if (this.__crystalGameRequest) {
         this.addEventListener('load', function () {
           try {
             if (this.response instanceof ArrayBuffer) {
@@ -389,7 +395,7 @@ const GAME_PROTO_OBSERVER_SOURCE = `
               emitIfWatched(u8);
             }
           } catch (_) {}
-        });
+        }, { once: true });
       }
       return origSend.apply(this, arguments);
     };
@@ -397,9 +403,9 @@ const GAME_PROTO_OBSERVER_SOURCE = `
     if (typeof window.fetch === 'function') {
       const origFetch = window.fetch.bind(window);
       window.fetch = function (input, init) {
-        const url = typeof input === 'string' ? input : (input && input.url) || '';
+        const url = typeof input === 'string' ? input : (input && input.url) || input;
         const p = origFetch(input, init);
-        if (url.indexOf('games.mofushippo.com/game') !== -1) {
+        if (isGameRequest(url)) {
           p.then((resp) => {
             try {
               resp.clone().arrayBuffer().then(emitIfWatched).catch(() => {});
