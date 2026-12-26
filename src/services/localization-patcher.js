@@ -5,7 +5,7 @@ const path = require('path');
 
 const R18_RES_BASE = 'https://d1yl2keu90rg3.cloudfront.net/r18/resources/';
 const PATCH_SCHEME = 'kurisute-res';
-const PATCH_REV = 'v7';
+const PATCH_REV = 'v8';
 const HAS_JP_OR_CJK = /[\u3040-\u30FF\u4E00-\u9FFF]/;
 const HAS_REAL_KANA = /[\u3040-\u309F\u30A1-\u30FA\u30FC-\u30FF]/;
 
@@ -743,6 +743,89 @@ function extractFontDataParts(objBuf) {
   };
 }
 
+// Unity wraps the last digit of four-digit HP in the fixed-width character panel.
+// Keep TIEJILITI coverage, but fit its ASCII digits to the 0.60em IBM Plex digits.
+// Only handle the known simple TrueType outlines. Fall back intact on asset changes.
+function fitUiDigits(source) {
+  const font = Buffer.from(source);
+  const u16 = p => font.readUInt16BE(p);
+  const u32 = p => font.readUInt32BE(p);
+  try {
+    if (u32(0) !== 0x10000) return source;
+    const tables = new Map();
+    for (let i = 0, p = 12; i < u16(4); i++, p += 16) {
+      tables.set(font.toString('ascii', p, p + 4), { entry: p, pos: u32(p + 8), len: u32(p + 12) });
+    }
+    const offset = tag => tables.get(tag).pos;
+    const head = offset('head');
+    if (u16(head + 50) !== 1) return source;
+    const cmap = offset('cmap');
+    let first = 0;
+    for (let i = 0; i < u16(cmap + 2) && !first; i++) {
+      const p = cmap + u32(cmap + 8 + i * 8);
+      if (u16(p) !== 4) continue;
+      const size = u16(p + 6);
+      for (let end = p + 14; end < p + 14 + size; end += 2) {
+        if (u16(end) === 57 && u16(end + size + 2) === 48 && !u16(end + 3 * size + 2)) {
+          first = (48 + u16(end + 2 * size + 2)) & 0xffff;
+          break;
+        }
+      }
+    }
+    if (!first || first + 10 > u16(offset('hhea') + 34)) return source;
+    const advance = Math.round(u16(head + 18) * 0.60);
+    for (let g = first; g < first + 10; g++) {
+      const metric = offset('hmtx') + 4 * g;
+      const ratio = advance / u16(metric);
+      if (ratio < 0.75 || ratio >= 1) return source;
+      const glyph = offset('glyf') + u32(offset('loca') + 4 * g);
+      const limit = offset('glyf') + u32(offset('loca') + 4 * (g + 1));
+      const contours = font.readInt16BE(glyph);
+      if (contours <= 0 || contours > 32) return source;
+      let p = glyph + 10 + 2 * contours;
+      const count = u16(p - 2) + 1;
+      p += 2 + u16(p); // skip instructions
+      const flags = [];
+      while (flags.length < count) {
+        const flag = font.readUInt8(p++);
+        const copies = flag & 8 ? 1 + font.readUInt8(p++) : 1;
+        for (let j = 0; j < copies; j++) flags.push(flag);
+      }
+      // Scale cumulative x positions to avoid rounding drift. Keep the original
+      // delta encodings, y coordinates, instructions and glyph offsets intact.
+      let x = 0, scaled = 0;
+      for (const flag of flags) {
+        const short = flag & 2, sameOrPositive = flag & 16;
+        if (!short && sameOrPositive) continue;
+        x += short ? font.readUInt8(p) * (sameOrPositive ? 1 : -1) : font.readInt16BE(p);
+        const next = Math.round(x * ratio);
+        if (short) font.writeUInt8(Math.abs(next - scaled), p++);
+        else p = font.writeInt16BE(next - scaled, p);
+        scaled = next;
+      }
+      if (p > limit || flags.length !== count) return source;
+      for (const at of [glyph + 2, glyph + 6, metric + 2]) {
+        font.writeInt16BE(Math.round(font.readInt16BE(at) * ratio), at);
+      }
+      font.writeUInt16BE(advance, metric);
+    }
+    function checksum(pos, len) {
+      let sum = 0;
+      for (let i = pos; i < pos + len; i += 4) sum = (sum + u32(i)) >>> 0;
+      return sum;
+    }
+    font.writeUInt32BE(0, head + 8);
+    for (const tag of ['glyf', 'hmtx']) {
+      const { pos, len, entry } = tables.get(tag);
+      font.writeUInt32BE(checksum(pos, len), entry + 4);
+    }
+    font.writeUInt32BE((0xb1b0afba - checksum(0, font.length)) >>> 0, head + 8);
+    return font;
+  } catch {
+    return source;
+  }
+}
+
 function patchFontBundle(rawBuf) {
   const bundle = readUnityFS(rawBuf);
   const node = bundle.nodes[0];
@@ -770,7 +853,7 @@ function patchFontBundle(rawBuf) {
     throw new Error('Failed to parse donor font m_FontData');
   }
 
-  const donorFontBytes = donorParts.fontBytes;
+  const donorFontBytes = fitUiDigits(donorParts.fontBytes);
   const donorPadLen = (4 - (donorFontBytes.length & 3)) & 3;
   const donorLenBuf = Buffer.alloc(4);
   donorLenBuf.writeUInt32LE(donorFontBytes.length, 0);
@@ -1395,7 +1478,7 @@ class LocalizationPatcher {
           'en-ui': 1798000003000,
           orig: 1798000004000
         };
-        const lastMod = new Date(tsMap[style] || 1798000004000).toUTCString();
+        const lastMod = new Date((tsMap[style] || 1798000004000) + (kind === 'font' ? 10000 : 0)).toUTCString();
         const headers = {
           'Content-Type': 'application/octet-stream',
           'Content-Length': String(buf.length),
