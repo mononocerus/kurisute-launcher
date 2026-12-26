@@ -44,6 +44,24 @@ const DEFAULT_CONFIG = {
     bgFps: 15,       // 最小化/后台自动降帧: 10, 15, 20, 30
     dprScale: 1.0,   // 0 = 跟随系统, 1.0 = 标准清晰, 0.8 = 静音省电
     blockTrackers: true
+  },
+  auto: {
+    mode: 'activity', // 'activity' | 'tower' | 'repeat'
+    activity: {
+      autoUseStamina: false,
+      retryOnDefeat: false,
+      maxConsecutiveDefeats: 3
+    },
+    tower: {
+      autoUseStamina: false,
+      retryOnDefeat: false,
+      maxConsecutiveDefeats: 3
+    },
+    repeat: {
+      maxWins: 10,
+      maxStaminaPots: 0,
+      maxConsecutiveDefeats: 3
+    }
   }
 };
 

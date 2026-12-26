@@ -130,6 +130,11 @@ const {
   buildGameToastScript,
   buildTranslationOverlayScript
 } = requirePatched('services/game-scripts.js');
+const { AutoRunner } = requirePatched('services/auto-runner.js');
+const { GrowthTracker } = requirePatched('services/growth-tracker.js');
+const { TowerHelper, buildTowerOverlayScript } = requirePatched('services/tower-helper.js');
+const { QuestHelper, buildQuestOverlayScript } = requirePatched('services/quest-helper.js');
+const { GachaHelper, buildGachaAnalysisModalScript } = requirePatched('services/gacha-helper.js');
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -190,6 +195,11 @@ let cacheManager = null;
 let translatorService = null;
 let localizationPatcher = null;
 let updaterService = null;
+let autoRunner = null;
+let growthTracker = null;
+let towerHelper = null;
+let questHelper = null;
+let gachaHelper = null;
 
 let drawerTab = null; // null | 'proxy' | 'perf'
 let toolbarHidden = false;
@@ -375,6 +385,17 @@ async function captureGameScreenshot(label = 'game') {
 }
 
 let cdpAttached = false;
+let netSniffer = null;
+if (process.env.KURISUTE_SNIFF === '1') {
+  try {
+    const snifferPath = path.join(__dirname, '..', 'local_notes', 'net-sniffer.js');
+    if (fs.existsSync(snifferPath)) {
+      netSniffer = require(snifferPath).createSniffer();
+    }
+  } catch (e) {
+    console.warn('[Sniffer] load failed:', e.message);
+  }
+}
 
 function isUnityGameFrameUrl(url) {
   if (!url) return false;
@@ -412,6 +433,14 @@ async function attachGameInjections(view) {
         await dbg.sendCommand('Page.enable', {}, sessionId);
         await dbg.sendCommand('Page.addScriptToEvaluateOnNewDocument', { source: src }, sessionId);
         await dbg.sendCommand('Runtime.evaluate', { expression: src, returnByValue: false }, sessionId);
+        if (netSniffer) {
+          await netSniffer.enableOnSession(dbg, sessionId, url);
+        } else if (url && /mofushippo\.com|cloudfront\.net/i.test(url)) {
+          await dbg.sendCommand('Network.enable', {
+            maxTotalBufferSize: 8 * 1024 * 1024,
+            maxResourceBufferSize: 1024 * 1024
+          }, sessionId).catch(() => {});
+        }
       } catch (_) {}
     };
 
@@ -422,8 +451,42 @@ async function attachGameInjections(view) {
       }
     }
 
+    const trackedGameReqs = new Map();
+    const seenFinishedKeys = new Set();
+
     dbg.removeAllListeners('message');
-    dbg.on('message', (_event, method, params) => {
+    dbg.on('message', (_event, method, params, sessionId) => {
+      if (netSniffer) {
+        netSniffer.onCdpMessage(dbg, method, params, sessionId);
+      }
+      if (autoRunner && method === 'Network.requestWillBeSent') {
+        const reqUrl = params && params.request && params.request.url;
+        if (reqUrl && reqUrl.includes('games.mofushippo.com/game')) {
+          trackedGameReqs.set(`${sessionId || 'root'}:${params.requestId}`, true);
+        }
+      } else if (autoRunner && method === 'Network.loadingFinished') {
+        const key = `${sessionId || 'root'}:${params.requestId}`;
+        if (trackedGameReqs.has(key)) {
+          trackedGameReqs.delete(key);
+          dbg.sendCommand('Network.getResponseBody', { requestId: params.requestId }, sessionId)
+            .then((res) => {
+              if (!res || typeof res.body !== 'string') return;
+              const dedupKey = `${Math.floor(Date.now() / 500)}_${res.body.length}_${res.body.slice(0, 12)}`;
+              if (seenFinishedKeys.has(dedupKey)) return;
+              seenFinishedKeys.add(dedupKey);
+              if (seenFinishedKeys.size > 80) {
+                seenFinishedKeys.delete(seenFinishedKeys.values().next().value);
+              }
+              autoRunner.onApiResponse(res.body);
+              if (towerHelper && res.body.includes('8800100')) {
+                towerHelper.onTowerProgressBody(res.body);
+              }
+            })
+            .catch(() => {});
+        }
+      } else if (method === 'Network.loadingFailed') {
+        trackedGameReqs.delete(`${sessionId || 'root'}:${params.requestId}`);
+      }
       if (method === 'Target.targetCreated') {
         const t = params && params.targetInfo;
         if (t && (t.type === 'page' || t.type === 'iframe') && (!t.url || isGameRelatedUrl(t.url))) {
@@ -645,14 +708,44 @@ async function createMainWindow() {
     } else if (input.key === 'F12') {
       gameView.webContents.toggleDevTools();
       event.preventDefault();
+    } else if (input.alt && input.key === '1' && autoRunner) {
+      const autoCfg = (configStore.get().auto && configStore.get().auto.activity) || {};
+      autoRunner.startActivityPush({ ...autoCfg, simulateFromFirst: false }).catch(() => {});
+      event.preventDefault();
+    } else if (input.alt && input.key === '2' && autoRunner) {
+      autoRunner.startActivityPush({ simulateFromFirst: true, maxStages: 3 }).catch(() => {});
+      event.preventDefault();
+    } else if (input.alt && input.key === '3' && autoRunner) {
+      const repCfg = (configStore.get().auto && configStore.get().auto.repeat) || { maxWins: 10, maxConsecutiveDefeats: 3 };
+      autoRunner.startRepeatBattle(repCfg).catch(() => {});
+      event.preventDefault();
+    } else if (input.alt && input.key === '0' && autoRunner) {
+      autoRunner.stop('已按 Alt+0 紧急停止');
+      event.preventDefault();
     }
   };
   gameView.webContents.on('before-input-event', handleShortcuts);
   mainWindow.webContents.on('before-input-event', handleShortcuts);
 
   // Listen to performance status & exact game login completion events from Unity console
-  gameView.webContents.on('console-message', (_event, _level, message) => {
+  gameView.webContents.on('console-message', (_event, level, message) => {
     if (typeof message !== 'string') return;
+    if (message.startsWith('__CRYSTAL_PROTO__:')) {
+      try {
+        const pkt = JSON.parse(message.slice('__CRYSTAL_PROTO__:'.length));
+        if (pkt && pkt.msgId && pkt.b64) {
+          if (growthTracker) growthTracker.onProtoPacket(pkt.msgId, pkt.b64);
+          if (towerHelper) towerHelper.onProtoPacket(pkt.msgId, pkt.b64);
+          if (questHelper) questHelper.onProtoPacket(pkt.msgId, pkt.b64);
+          if (gachaHelper && gachaHelper.onProtoPacket(pkt.msgId, pkt.b64)) {
+            sendUiEvent('status:gacha', gachaHelper.getState());
+          }
+        }
+      } catch (_) {}
+      return;
+    }
+    if (netSniffer) netSniffer.onConsole(level, message);
+    if (autoRunner) autoRunner.onConsoleMessage(message);
     if (message.startsWith('__CRYSTAL_PERF_STATUS__:')) {
       try {
         const parsed = JSON.parse(message.slice('__CRYSTAL_PERF_STATUS__:'.length));
@@ -776,6 +869,8 @@ function registerIpc() {
     },
     updater: updaterService.getState(),
     translateMemory: translatorService.getMemoryStats(),
+    auto: autoRunner ? autoRunner.getState() : null,
+    growth: growthTracker ? growthTracker.getDashboardData() : null,
     ui: {
       drawerTab,
       toolbarHidden,
@@ -796,7 +891,7 @@ function registerIpc() {
       }
       const msgMap = {
         zh: '已切换为「中文」模式（内置中文 + 补全字库），正在重启游戏...',
-        orig: '已切换为「原文」模式（纯日文原版 + F8 手动翻译），正在重启游戏...',
+        orig: '「日本語」モードに切り替えました（日本語版 + F8翻訳）、再読み込み中...',
         en: 'Switched to English mode (English UI + JP story + F8 translator), reloading...'
       };
       showGameToast(msgMap[normalized], 'busy', 6000);
@@ -812,19 +907,19 @@ function registerIpc() {
     const current = normalizeAppMode(configStore.get().appLanguage);
     const menu = Menu.buildFromTemplate([
       {
-        label: '中文（简体 / 繁體）',
+        label: '中文',
         type: 'radio',
         checked: current === 'zh',
         click: () => { switchAppLanguage('zh').catch(() => {}); }
       },
       {
-        label: '原文（日本語）',
+        label: '日本語',
         type: 'radio',
         checked: current === 'orig',
         click: () => { switchAppLanguage('orig').catch(() => {}); }
       },
       {
-        label: 'English (Beta)',
+        label: 'English',
         type: 'radio',
         checked: current === 'en',
         click: () => { switchAppLanguage('en').catch(() => {}); }
@@ -1060,6 +1155,76 @@ function registerIpc() {
     const url = updaterService.getState().exeDownloadUrl;
     if (url) shell.openExternal(url);
   });
+
+  // Auto mode & growth stats controls
+  ipcMain.handle('auto:getState', () => (autoRunner ? autoRunner.getState() : null));
+  ipcMain.handle('auto:updateConfig', (_e, patch) => {
+    const updated = configStore.update({ auto: patch });
+    return updated.auto;
+  });
+  ipcMain.handle('auto:start', (_e, payload) => {
+    if (!autoRunner) return { ok: false };
+    const cfg = payload || configStore.get().auto || {};
+    if (cfg.mode === 'repeat') {
+      autoRunner.startRepeatBattle(cfg.repeat || {}).catch(() => {});
+    } else if (cfg.mode === 'tower') {
+      autoRunner.startTowerPush(cfg.tower || {}).catch(() => {});
+    } else {
+      autoRunner.startActivityPush({ ...(cfg.activity || {}), simulateFromFirst: false }).catch(() => {});
+    }
+    return { ok: true };
+  });
+  ipcMain.handle('auto:stop', () => {
+    if (autoRunner) autoRunner.stop('已手动停止自动化');
+    return { ok: true };
+  });
+  ipcMain.handle('growth:getStats', (_e, filter) => {
+    return growthTracker ? growthTracker.getDashboardData(filter || {}) : null;
+  });
+  ipcMain.handle('growth:clear', () => {
+    return growthTracker ? growthTracker.clearRecords() : null;
+  });
+  ipcMain.handle('tower:openHelper', async () => {
+    if (!towerHelper || !gameView || !gameView.webContents) return { ok: false };
+    const mode = normalizeAppMode(configStore.get().appLanguage);
+    const uiLang = mode === 'en' ? 'en' : (mode === 'orig' ? 'ja' : 'zh');
+    const payload = towerHelper.getOverlayPayload(uiLang);
+    if (!payload.floors || payload.floors.length === 0) {
+      const msg = uiLang === 'ja' ? 'すべての制限階はフルスター達成済みです！' : (uiLang === 'en' ? 'All tower floors are already full-star!' : '当前所有带满星条件的爬塔层均已满星！');
+      showGameToast(msg, 'info', 3000);
+      return { ok: true, empty: true };
+    }
+    const script = buildTowerOverlayScript(payload, uiLang);
+    await gameView.webContents.mainFrame.executeJavaScript(script).catch(() => {});
+    return { ok: true, floors: payload.floors.length };
+  });
+  ipcMain.handle('quest:openHelper', async () => {
+    if (!questHelper || !gameView || !gameView.webContents) return { ok: false };
+    const mode = normalizeAppMode(configStore.get().appLanguage);
+    const uiLang = mode === 'en' ? 'en' : (mode === 'orig' ? 'ja' : 'zh');
+    const payload = questHelper.getOverlayPayload(uiLang);
+    if (payload.totalKnown > 0 && payload.items.length === 0) {
+      const msg = uiLang === 'ja' ? 'すべてのミッションを達成・受取済みです！' : (uiLang === 'en' ? 'All quests are completed and claimed!' : '当前所有任务均已完成并领取！');
+      showGameToast(msg, 'info', 3000);
+      return { ok: true, empty: true };
+    }
+    const script = buildQuestOverlayScript(payload, uiLang);
+    await gameView.webContents.mainFrame.executeJavaScript(script).catch(() => {});
+    return { ok: true, count: payload.items.length };
+  });
+  ipcMain.handle('gacha:getState', () => {
+    return gachaHelper ? gachaHelper.getState() : { gems: { known: false, total: 0, free: 0, paid: 0 }, banners: [] };
+  });
+  ipcMain.handle('gacha:openAnalysis', async (_e, bannerId) => {
+    if (!gachaHelper || !gameView || !gameView.webContents) return { ok: false };
+    const banner = gachaHelper.getBannerById(bannerId);
+    if (!banner) return { ok: false };
+    const mode = normalizeAppMode(configStore.get().appLanguage);
+    const uiLang = mode === 'en' ? 'en' : (mode === 'orig' ? 'ja' : 'zh');
+    const script = buildGachaAnalysisModalScript(banner, gachaHelper.gems, uiLang);
+    await gameView.webContents.mainFrame.executeJavaScript(script).catch(() => {});
+    return { ok: true };
+  });
 }
 
 app.whenReady().then(async () => {
@@ -1089,6 +1254,25 @@ app.whenReady().then(async () => {
     activeDataDir: ACTIVE_DATA_DIR,
     coreVersion: CORE_VERSION,
     onStatusChange: (st) => sendUiEvent('status:updater', st)
+  });
+  growthTracker = new GrowthTracker({
+    dataDir: ACTIVE_DATA_DIR,
+    onUpdate: (data) => sendUiEvent('status:growth', data)
+  });
+  towerHelper = new TowerHelper({
+    dataDir: ACTIVE_DATA_DIR
+  });
+  questHelper = new QuestHelper({
+    dataDir: ACTIVE_DATA_DIR
+  });
+  gachaHelper = new GachaHelper({
+    dataDir: ACTIVE_DATA_DIR
+  });
+  autoRunner = new AutoRunner({
+    getGameView: () => gameView,
+    showToast: (msg, kind, ms) => showGameToast(msg, kind, ms),
+    onStateChange: (st) => sendUiEvent('status:auto', st),
+    growthTracker
   });
 
   registerIpc();

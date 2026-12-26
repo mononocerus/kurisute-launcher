@@ -4,7 +4,7 @@ const api = window.launcherAPI;
 
 let appState = null;
 let curMode = 'zh'; // 'zh' | 'orig' | 'en'
-let curLang = 'zh'; // UI language: 'en' only when curMode === 'en', otherwise 'zh'
+let curLang = 'zh'; // UI language: 'zh' | 'ja' | 'en'
 let nodeDelays = {};
 let toastTimer = null;
 let translateBusy = false;
@@ -62,8 +62,10 @@ function applyStaticI18n() {
     $('btn-language').title = dict.modeSelectTip;
   }
   $('btn-reload').textContent = dict.btnReload;
-  $('btn-home').textContent = dict.btnHome;
+  if ($('btn-home')) $('btn-home').textContent = dict.btnHome;
   $('btn-mute').title = dict.btnMuteTip;
+  if ($('tab-gacha') && dict.tabGacha) $('tab-gacha').textContent = dict.tabGacha;
+  if ($('tab-auto') && dict.tabAuto) $('tab-auto').textContent = dict.tabAuto;
   $('tab-proxy').textContent = dict.tabProxy;
   $('tab-perf').textContent = dict.tabSettings;
 
@@ -72,6 +74,9 @@ function applyStaticI18n() {
   $('input-trans-url').placeholder = dict.transApiUrlPlaceholder;
   $('input-trans-key').placeholder = dict.transApiKeyPlaceholder;
   $('input-trans-model').placeholder = dict.transModelPlaceholder;
+  if ($('input-growth-filter') && dict.growthFilterPlaceholder) {
+    $('input-growth-filter').placeholder = dict.growthFilterPlaceholder;
+  }
 
   document.querySelectorAll('[data-i18n]').forEach(el => {
     const key = el.getAttribute('data-i18n');
@@ -91,6 +96,9 @@ function applyStaticI18n() {
     renderUpdaterState(appState.updater);
     renderTranslateMemoryStats(appState.translateMemory);
     renderNodeList();
+    if (latestGrowthData) renderGrowthDashboard(latestGrowthData);
+    if (appState.gacha) renderGachaPanel(appState.gacha);
+    if (appState.auto) renderAutoState(appState.auto);
   }
 }
 
@@ -131,7 +139,7 @@ function renderProxyStatus(status) {
 function renderUiState(ui) {
   if (!ui) return;
   const nextMode = (ui.appLanguage === 'en' || ui.appLanguage === 'orig') ? ui.appLanguage : 'zh';
-  const nextUiLang = nextMode === 'en' ? 'en' : 'zh';
+  const nextUiLang = nextMode === 'en' ? 'en' : (nextMode === 'orig' ? 'ja' : 'zh');
   const langChanged = nextUiLang !== curLang;
   curMode = nextMode;
   curLang = nextUiLang;
@@ -147,15 +155,15 @@ function renderUiState(ui) {
   });
 
   const drawer = $('drawer');
-  const tabs = ['proxy', 'perf'];
+  const tabs = ['gacha', 'auto', 'proxy', 'perf'];
   if (!ui.drawerTab || !tabs.includes(ui.drawerTab)) {
     drawer.classList.add('hidden');
   } else {
     drawer.classList.remove('hidden');
   }
   for (const t of tabs) {
-    $(`tab-${t}`).classList.toggle('active', ui.drawerTab === t);
-    $(`panel-${t}`).classList.toggle('hidden', ui.drawerTab !== t);
+    if ($(`tab-${t}`)) $(`tab-${t}`).classList.toggle('active', ui.drawerTab === t);
+    if ($(`panel-${t}`)) $(`panel-${t}`).classList.toggle('hidden', ui.drawerTab !== t);
   }
 
   if (langChanged) applyStaticI18n();
@@ -314,6 +322,191 @@ function renderTranslateState(st) {
   if (st.memoryStats) renderTranslateMemoryStats(st.memoryStats);
 }
 
+let growthView = 'chars';
+let latestGrowthData = null;
+
+function renderAutoConfig() {
+  const cfg = (appState && appState.config && appState.config.auto) || {
+    mode: 'activity',
+    activity: { autoUseStamina: false, retryOnDefeat: false, maxConsecutiveDefeats: 3 },
+    tower: { autoUseStamina: false, retryOnDefeat: false, maxConsecutiveDefeats: 3 },
+    repeat: { maxWins: 10, maxStaminaPots: 0, maxConsecutiveDefeats: 3 }
+  };
+  const mode = (cfg.mode === 'repeat' || cfg.mode === 'tower') ? cfg.mode : 'activity';
+  if ($('sel-auto-mode')) $('sel-auto-mode').value = mode;
+  if ($('auto-cfg-activity')) $('auto-cfg-activity').classList.toggle('hidden', mode !== 'activity');
+  if ($('auto-cfg-tower')) $('auto-cfg-tower').classList.toggle('hidden', mode !== 'tower');
+  if ($('auto-cfg-repeat')) $('auto-cfg-repeat').classList.toggle('hidden', mode !== 'repeat');
+
+  const act = cfg.activity || {};
+  const twr = cfg.tower || {};
+  const rep = cfg.repeat || {};
+  if ($('chk-auto-act-stamina')) $('chk-auto-act-stamina').checked = !!act.autoUseStamina;
+  if ($('chk-auto-act-retry')) $('chk-auto-act-retry').checked = !!act.retryOnDefeat;
+  if ($('auto-act-defeat-row')) $('auto-act-defeat-row').classList.toggle('hidden', !act.retryOnDefeat);
+  if ($('input-auto-act-maxdefeat')) $('input-auto-act-maxdefeat').value = String(act.maxConsecutiveDefeats || 3);
+
+  if ($('chk-auto-twr-stamina')) $('chk-auto-twr-stamina').checked = !!twr.autoUseStamina;
+  if ($('chk-auto-twr-retry')) $('chk-auto-twr-retry').checked = !!twr.retryOnDefeat;
+  if ($('auto-twr-defeat-row')) $('auto-twr-defeat-row').classList.toggle('hidden', !twr.retryOnDefeat);
+  if ($('input-auto-twr-maxdefeat')) $('input-auto-twr-maxdefeat').value = String(twr.maxConsecutiveDefeats || 3);
+
+  if ($('input-auto-rep-maxwins')) $('input-auto-rep-maxwins').value = String(rep.maxWins || 10);
+  if ($('input-auto-rep-maxpots')) $('input-auto-rep-maxpots').value = String(rep.maxStaminaPots || 0);
+  if ($('input-auto-rep-maxdefeat')) $('input-auto-rep-maxdefeat').value = String(rep.maxConsecutiveDefeats || 3);
+}
+
+function renderAutoState(st) {
+  if (!st) return;
+  const running = !!st.running;
+  if ($('tab-auto')) $('tab-auto').classList.toggle('auto-running', running);
+  if ($('btn-auto-start')) $('btn-auto-start').classList.toggle('hidden', running);
+  if ($('btn-auto-stop')) $('btn-auto-stop').classList.toggle('hidden', !running);
+  if ($('auto-run-badge')) {
+    const modeLabel = T().autoBadgeRunning || '运行中';
+    $('auto-run-badge').textContent = running ? modeLabel : (T().autoBadgeIdle || '空闲');
+    $('auto-run-badge').classList.toggle('ok', running);
+  }
+  if ($('auto-status-msg')) {
+    $('auto-status-msg').textContent = (running && st.message) ? st.message : (T().autoIdleHint || st.message || '');
+  }
+  if ($('auto-stat-wins')) {
+    $('auto-stat-wins').textContent = st.targetWins > 0 ? `${st.wins}/${st.targetWins}` : String(st.wins || 0);
+  }
+  if ($('auto-stat-defeats')) {
+    $('auto-stat-defeats').textContent = String(st.defeats || 0);
+  }
+  if ($('auto-stat-streak')) {
+    $('auto-stat-streak').textContent = `${st.consecutiveDefeats || 0}/${st.maxConsecutiveDefeats || 3}`;
+  }
+  if (st.sessionGrowth) {
+    renderSessionGrowth(st.sessionGrowth);
+  }
+}
+
+function renderSessionGrowth(session) {
+  const el = $('auto-session-growth');
+  if (!el) return;
+  const dict = T();
+  el.innerHTML = '';
+  const chars = (session && session.chars) || [];
+  if (chars.length === 0) {
+    el.innerHTML = `<div class="hint" style="margin:0;">${dict.growthEmptyChars}</div>`;
+    return;
+  }
+  for (const c of chars) {
+    const row = document.createElement('div');
+    row.className = 'growth-row';
+    const bn = c.bottleneck ? `<span class="badge-bottleneck">${dict.growthBottleneck}</span>` : '';
+    const dispName = (curLang === 'ja' && c.charNameJa) ? c.charNameJa : c.charName;
+    const valCls = c.totalDelta > 0 ? 'g-val' : 'g-val zero';
+    row.innerHTML = `
+      <div>
+        <div class="g-title">${dispName}${bn}</div>
+        <div class="g-sub">${dict.growthBattlesExpand(c.battles)}</div>
+      </div>
+      <div class="${valCls}">${c.totalDelta > 0 ? '+' + c.totalDelta : '+0'}</div>
+    `;
+    el.appendChild(row);
+  }
+}
+
+function fmtLocalTime(iso) {
+  if (!iso) return '';
+  try {
+    const d = new Date(iso);
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  } catch (_) {
+    return String(iso).slice(11, 19);
+  }
+}
+
+function renderGrowthDashboard(data) {
+  if (!data) return;
+  latestGrowthData = data;
+  if (data.session) renderSessionGrowth(data.session);
+  const el = $('growth-analytics-list');
+  if (!el) return;
+  el.innerHTML = '';
+  const stats = data.stats || { chars: [], recent: [] };
+
+  if (growthView === 'chars') {
+    const dict = T();
+    if (!stats.chars.length) {
+      el.innerHTML = `<div class="hint" style="margin:0;">${dict.growthEmptyChars}</div>`;
+      return;
+    }
+    for (const c of stats.chars) {
+      const wrap = document.createElement('div');
+      wrap.className = 'growth-item-wrap';
+      const bn = c.bottleneck ? `<span class="badge-bottleneck">${dict.growthBottleneck}</span>` : '';
+      const dispName = (curLang === 'ja' && c.charNameJa) ? c.charNameJa : c.charName;
+      const head = document.createElement('div');
+      head.className = 'growth-item-head';
+      head.innerHTML = `
+        <div>
+          <div class="g-title">${dispName}${bn}</div>
+          <div class="g-sub">${dict.growthBattlesExpand(c.battles)}</div>
+        </div>
+        <div class="${c.totalDelta > 0 ? 'g-val' : 'g-val zero'}">+${c.totalDelta}</div>
+      `;
+      const body = document.createElement('div');
+      body.className = 'growth-item-body hidden';
+      for (const h of (c.history || [])) {
+        const sr = document.createElement('div');
+        sr.className = 'growth-sub-row';
+        const stName = (curLang === 'ja' && h.stageNameJa) ? h.stageNameJa : h.stageName;
+        sr.innerHTML = `
+          <span>${stName} <span class="g-time">${fmtLocalTime(h.ts)}</span></span>
+          <span class="${h.deltaPower > 0 ? 'g-val' : 'g-val zero'}">+${h.deltaPower}</span>
+        `;
+        body.appendChild(sr);
+      }
+      head.addEventListener('click', () => body.classList.toggle('hidden'));
+      wrap.appendChild(head);
+      wrap.appendChild(body);
+      el.appendChild(wrap);
+    }
+  } else {
+    const dict = T();
+    if (!stats.recent.length) {
+      el.innerHTML = `<div class="hint" style="margin:0;">${dict.growthEmptyRecent}</div>`;
+      return;
+    }
+    for (const r of stats.recent) {
+      const wrap = document.createElement('div');
+      wrap.className = 'growth-item-wrap';
+      const head = document.createElement('div');
+      head.className = 'growth-item-head';
+      const stName = (curLang === 'ja' && r.stageNameJa) ? r.stageNameJa : r.stageName;
+      head.innerHTML = `
+        <div>
+          <div class="g-title">${stName}</div>
+          <div class="g-sub">${fmtLocalTime(r.ts)} · ${dict.growthRecentExpand}</div>
+        </div>
+        <span style="color:#64748b;font-size:11px;">${dict.growthPeople((r.gains || []).length)}</span>
+      `;
+      const body = document.createElement('div');
+      body.className = 'growth-item-body hidden';
+      for (const g of (r.gains || [])) {
+        const sr = document.createElement('div');
+        sr.className = 'growth-sub-row';
+        const dispName = (curLang === 'ja' && g.charNameJa) ? g.charNameJa : g.charName;
+        sr.innerHTML = `
+          <span>${dispName}</span>
+          <span class="${g.deltaPower > 0 ? 'g-val' : 'g-val zero'}">+${g.deltaPower}</span>
+        `;
+        body.appendChild(sr);
+      }
+      head.addEventListener('click', () => body.classList.toggle('hidden'));
+      wrap.appendChild(head);
+      wrap.appendChild(body);
+      el.appendChild(wrap);
+    }
+  }
+}
+
 function renderTranslatorConfig() {
   const tCfg = (appState && appState.config.translator) || { engine: 'free', apiUrl: '', apiKey: '', model: 'deepseek-chat' };
   $('sel-trans-engine').value = tCfg.engine || 'free';
@@ -323,13 +516,103 @@ function renderTranslatorConfig() {
   $('trans-openai-fields').classList.toggle('hidden', tCfg.engine !== 'openai');
 }
 
+function fmtRemainingTime(endTs) {
+  const dict = T();
+  if (!endTs) return dict.gachaTagPerm;
+  const diff = endTs - Date.now();
+  if (diff <= 0) return dict.gachaEnded;
+  const days = Math.floor(diff / 86400000);
+  const hours = Math.floor((diff % 86400000) / 3600000);
+  const mins = Math.max(1, Math.floor((diff % 3600000) / 60000));
+  return dict.gachaRemain(days, hours, mins);
+}
+
+function renderGachaPanel(state) {
+  if (!state) return;
+  appState.gacha = state;
+  const dict = T();
+  const isJa = curLang === 'ja';
+  const g = state.gems || { known: false, total: 0, free: 0, paid: 0 };
+  if ($('gacha-gems-sync')) {
+    $('gacha-gems-sync').textContent = g.known ? dict.gachaSynced : dict.gachaWaitSync;
+  }
+  if ($('gacha-gems-total')) $('gacha-gems-total').textContent = g.known ? g.total.toLocaleString() : '--';
+  if ($('gacha-gems-free')) $('gacha-gems-free').textContent = g.known ? g.free.toLocaleString() : '--';
+  if ($('gacha-gems-paid')) $('gacha-gems-paid').textContent = g.known ? g.paid.toLocaleString() : '--';
+
+  const listEl = $('gacha-banner-list');
+  if (!listEl) return;
+  const banners = state.banners || [];
+  if (!banners.length) {
+    listEl.innerHTML = `<div class="card auto-card"><div class="hint" style="margin:0;">${dict.gachaEmpty}</div></div>`;
+    return;
+  }
+
+  listEl.innerHTML = '';
+  for (const b of banners) {
+    const card = document.createElement('div');
+    card.className = 'gacha-card';
+    const bName = isJa ? (b.nameJa || b.name) : (b.nameZh || b.name);
+    const tagCls = b.poolTag === 'limited' ? 'limited' : 'perm';
+    const tagLabel = b.poolTag === 'limited'
+      ? dict.gachaTagLimited
+      : (b.poolTag === 'to_perm' ? dict.gachaTagToPerm : dict.gachaTagPerm);
+    const costCls = b.isPaid ? 'paid' : 'free';
+    const costLabel = b.isTicket
+      ? dict.gachaTicketPool
+      : (b.isPaid ? dict.gachaPaidPool(b.cost1, b.cost10) : dict.gachaFreePool(b.cost1, b.cost10));
+
+    let upHtml = '';
+    if (b.ups && b.ups.length) {
+      const rows = b.ups.map((u) => {
+        const uName = isJa ? (u.nameJa || u.name) : (u.nameZh || u.name);
+        const uJob = isJa ? (u.jobJa || u.jobName) : (curLang === 'en' ? (u.jobEn || u.jobName) : (u.jobZh || u.jobName));
+        return `
+        <div class="gacha-up-row">
+          <span class="gacha-up-name">★${u.rarity} ${uName}<span class="gacha-up-job">[${uJob || '?'}]</span></span>
+          <span class="gacha-up-rate">${(u.rate * 100).toFixed(2)}%</span>
+        </div>`;
+      }).join('');
+      upHtml = `<div class="gacha-up-list">${rows}</div>`;
+    } else {
+      upHtml = `<div class="hint" style="margin:0;">${dict.gachaNoUp((b.probs.p3 * 100).toFixed(1))}</div>`;
+    }
+
+    const timeHtml = b.startTs && b.endTs
+      ? `<div class="gacha-time-box">
+           <span>${dict.gachaTimePrefix}${b.startText} ~ ${b.endText}</span>
+           <span class="gacha-remain">⏳ ${fmtRemainingTime(b.endTs)}</span>
+         </div>`
+      : `<div class="gacha-time-box"><span>${dict.gachaTimePerm}</span></div>`;
+
+    card.innerHTML = `
+      <div class="gacha-card-head">
+        <div class="gacha-card-title">${bName}</div>
+        <span class="gacha-tag ${tagCls}">${tagLabel}</span>
+      </div>
+      <div class="gacha-tags">
+        <span class="gacha-tag ${costCls}">${costLabel}</span>
+        <span class="gacha-tag" style="background:#0f172a;border:1px solid #334155;color:#cbd5e1;">${dict.gachaRatePity((b.probs.p3 * 100).toFixed(1))}</span>
+      </div>
+      ${upHtml}
+      ${timeHtml}
+      <div class="gacha-card-foot">${dict.gachaClickAnalyze}</div>
+    `;
+    card.addEventListener('click', async () => {
+      await api.toggleDrawer(null);
+      await api.openGachaAnalysis(b.id);
+    });
+    listEl.appendChild(card);
+  }
+}
+
 async function init() {
   appState = await api.getInitialState();
   const initMode = appState.ui && (appState.ui.appLanguage === 'en' || appState.ui.appLanguage === 'orig')
     ? appState.ui.appLanguage
     : 'zh';
   curMode = initMode;
-  curLang = initMode === 'en' ? 'en' : 'zh';
+  curLang = initMode === 'en' ? 'en' : (initMode === 'orig' ? 'ja' : 'zh');
   const proxyCfg = appState.config.proxy;
 
   const activeMode = proxyCfg.mode === 'direct' ? 'direct' : 'mihomo';
@@ -344,6 +627,9 @@ async function init() {
 
   renderUiState(appState.ui);
   renderTranslatorConfig();
+  renderAutoConfig();
+  if (appState.auto) renderAutoState(appState.auto);
+  if (appState.growth) renderGrowthDashboard(appState.growth);
   applyStaticI18n();
 
   // Push events
@@ -353,6 +639,9 @@ async function init() {
   api.onStateEvent('status:translate', (t) => renderTranslateState(t));
   api.onStateEvent('status:updater', (u) => { appState.updater = u; renderUpdaterState(u); });
   api.onStateEvent('status:ui', (u) => { appState.ui = u; renderUiState(u); });
+  api.onStateEvent('status:auto', (a) => { appState.auto = a; renderAutoState(a); });
+  api.onStateEvent('status:growth', (g) => { appState.growth = g; renderGrowthDashboard(g); });
+  api.onStateEvent('status:gacha', (ga) => { appState.gacha = ga; renderGachaPanel(ga); });
 
   // Toolbar bindings
   $('btn-proxy-pill').addEventListener('click', async () => {
@@ -401,15 +690,20 @@ async function init() {
   });
 
   $('btn-reload').addEventListener('click', () => api.reloadGame());
-  $('btn-home').addEventListener('click', () => api.goHome());
+  if ($('btn-home')) $('btn-home').addEventListener('click', () => api.goHome());
   $('btn-mute').addEventListener('click', () => api.toggleMute());
 
-  for (const t of ['proxy', 'perf']) {
+  for (const t of ['gacha', 'auto', 'proxy', 'perf']) {
     $(`tab-${t}`).addEventListener('click', async () => {
       await api.toggleDrawer(t);
       if (t === 'perf') {
         renderPerfStatus(await api.getPerfStatus());
         renderCacheCompact(await api.getCacheStats());
+      } else if (t === 'auto') {
+        renderAutoState(await api.getAutoState());
+        renderGrowthDashboard(await api.getGrowthStats({ charQuery: $('input-growth-filter').value, stageQuery: $('input-growth-filter').value }));
+      } else if (t === 'gacha') {
+        renderGachaPanel(await api.getGachaState());
       }
     });
   }
@@ -564,6 +858,85 @@ async function init() {
     try { await api.applyHotUpdate(); } catch (e) { showToast(String(e.message || e)); }
   });
   $('btn-download-exe').addEventListener('click', () => api.openReleaseDownload());
+
+  // Auto mode & growth analytics bindings
+  const collectAutoCfg = () => ({
+    mode: $('sel-auto-mode').value,
+    activity: {
+      autoUseStamina: $('chk-auto-act-stamina').checked,
+      retryOnDefeat: $('chk-auto-act-retry').checked,
+      maxConsecutiveDefeats: Math.max(1, Number($('input-auto-act-maxdefeat').value) || 3)
+    },
+    tower: {
+      autoUseStamina: $('chk-auto-twr-stamina').checked,
+      retryOnDefeat: $('chk-auto-twr-retry').checked,
+      maxConsecutiveDefeats: Math.max(1, Number($('input-auto-twr-maxdefeat').value) || 3)
+    },
+    repeat: {
+      maxWins: Math.max(1, Number($('input-auto-rep-maxwins').value) || 10),
+      maxStaminaPots: Math.max(0, Number($('input-auto-rep-maxpots').value) || 0),
+      maxConsecutiveDefeats: Math.max(1, Number($('input-auto-rep-maxdefeat').value) || 3)
+    }
+  });
+
+  const saveAutoCfg = async () => {
+    const patch = collectAutoCfg();
+    appState.config.auto = await api.updateAutoConfig(patch);
+    renderAutoConfig();
+  };
+
+  $('sel-auto-mode').addEventListener('change', saveAutoCfg);
+  $('chk-auto-act-stamina').addEventListener('change', saveAutoCfg);
+  $('chk-auto-act-retry').addEventListener('change', saveAutoCfg);
+  $('input-auto-act-maxdefeat').addEventListener('change', saveAutoCfg);
+  $('chk-auto-twr-stamina').addEventListener('change', saveAutoCfg);
+  $('chk-auto-twr-retry').addEventListener('change', saveAutoCfg);
+  $('input-auto-twr-maxdefeat').addEventListener('change', saveAutoCfg);
+  $('input-auto-rep-maxwins').addEventListener('change', saveAutoCfg);
+  $('input-auto-rep-maxpots').addEventListener('change', saveAutoCfg);
+  $('input-auto-rep-maxdefeat').addEventListener('change', saveAutoCfg);
+
+  $('btn-auto-start').addEventListener('click', async () => {
+    const cfg = collectAutoCfg();
+    appState.config.auto = await api.updateAutoConfig(cfg);
+    await api.toggleDrawer(null); // Auto-collapse drawer so game runs full 16:9!
+    await api.startAuto(cfg);
+  });
+
+  $('btn-auto-stop').addEventListener('click', async () => {
+    await api.stopAuto();
+  });
+
+  if ($('btn-tower-helper')) {
+    $('btn-tower-helper').addEventListener('click', async () => {
+      await api.toggleDrawer(null);
+      await api.openTowerHelper();
+    });
+  }
+  if ($('btn-quest-helper')) {
+    $('btn-quest-helper').addEventListener('click', async () => {
+      await api.toggleDrawer(null);
+      await api.openQuestHelper();
+    });
+  }
+
+  document.querySelectorAll('[data-growth-view]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      growthView = btn.dataset.growthView;
+      document.querySelectorAll('[data-growth-view]').forEach(b => b.classList.toggle('active', b === btn));
+      if (latestGrowthData) renderGrowthDashboard(latestGrowthData);
+    });
+  });
+
+  $('input-growth-filter').addEventListener('input', async () => {
+    const q = $('input-growth-filter').value.trim();
+    renderGrowthDashboard(await api.getGrowthStats({ charQuery: q, stageQuery: '' }));
+  });
+
+  $('btn-growth-clear').addEventListener('click', async () => {
+    renderGrowthDashboard(await api.clearGrowthStats());
+    showToast('已清空战力成长记录');
+  });
 }
 
 init();

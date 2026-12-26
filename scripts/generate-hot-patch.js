@@ -19,6 +19,11 @@ const PATCH_FILES = [
   'services/config-store.js',
   'services/translator.js',
   'services/localization-patcher.js',
+  'services/auto-runner.js',
+  'services/growth-tracker.js',
+  'services/tower-helper.js',
+  'services/quest-helper.js',
+  'services/gacha-helper.js',
   'assets/zh-missing-dict.json',
   'assets/en-ui-dict.json',
   'assets/name-glossary.json'
@@ -38,7 +43,7 @@ const outFile = path.join(outDir, 'hot-patch.json');
 
 const payload = {
   version: pkg.version,
-  minCoreVersion: '1.1.2',
+  minCoreVersion: '2.0.0',
   generatedAt: new Date().toISOString(),
   files: filesMap
 };
