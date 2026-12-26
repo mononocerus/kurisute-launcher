@@ -49,17 +49,22 @@ const DEFAULT_CONFIG = {
     mode: 'activity', // 'activity' | 'tower' | 'repeat'
     activity: {
       autoUseStamina: false,
+      maxLimitedPots: 5,
+      maxNormalPots: 0,
       retryOnDefeat: false,
       maxConsecutiveDefeats: 3
     },
     tower: {
       autoUseStamina: false,
+      maxLimitedPots: 5,
+      maxNormalPots: 0,
       retryOnDefeat: false,
       maxConsecutiveDefeats: 3
     },
     repeat: {
       maxWins: 10,
-      maxStaminaPots: 0,
+      maxLimitedPots: 0,
+      maxNormalPots: 0,
       maxConsecutiveDefeats: 3
     }
   }

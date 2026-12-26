@@ -342,18 +342,25 @@ function renderAutoConfig() {
   const twr = cfg.tower || {};
   const rep = cfg.repeat || {};
   if ($('chk-auto-act-stamina')) $('chk-auto-act-stamina').checked = !!act.autoUseStamina;
+  if ($('auto-act-stamina-rows')) $('auto-act-stamina-rows').classList.toggle('hidden', !act.autoUseStamina);
+  if ($('input-auto-act-maxlim')) $('input-auto-act-maxlim').value = String(act.maxLimitedPots ?? 5);
+  if ($('input-auto-act-maxnor')) $('input-auto-act-maxnor').value = String(act.maxNormalPots ?? 0);
   if ($('chk-auto-act-retry')) $('chk-auto-act-retry').checked = !!act.retryOnDefeat;
   if ($('auto-act-defeat-row')) $('auto-act-defeat-row').classList.toggle('hidden', !act.retryOnDefeat);
   if ($('input-auto-act-maxdefeat')) $('input-auto-act-maxdefeat').value = String(act.maxConsecutiveDefeats || 3);
 
   if ($('chk-auto-twr-stamina')) $('chk-auto-twr-stamina').checked = !!twr.autoUseStamina;
+  if ($('auto-twr-stamina-rows')) $('auto-twr-stamina-rows').classList.toggle('hidden', !twr.autoUseStamina);
+  if ($('input-auto-twr-maxlim')) $('input-auto-twr-maxlim').value = String(twr.maxLimitedPots ?? 5);
+  if ($('input-auto-twr-maxnor')) $('input-auto-twr-maxnor').value = String(twr.maxNormalPots ?? 0);
   if ($('chk-auto-twr-retry')) $('chk-auto-twr-retry').checked = !!twr.retryOnDefeat;
   if ($('auto-twr-defeat-row')) $('auto-twr-defeat-row').classList.toggle('hidden', !twr.retryOnDefeat);
   if ($('input-auto-twr-maxdefeat')) $('input-auto-twr-maxdefeat').value = String(twr.maxConsecutiveDefeats || 3);
 
-  if ($('input-auto-rep-maxwins')) $('input-auto-rep-maxwins').value = String(rep.maxWins || 10);
-  if ($('input-auto-rep-maxpots')) $('input-auto-rep-maxpots').value = String(rep.maxStaminaPots || 0);
+  if ($('input-auto-rep-maxlim')) $('input-auto-rep-maxlim').value = String(rep.maxLimitedPots ?? 0);
+  if ($('input-auto-rep-maxnor')) $('input-auto-rep-maxnor').value = String(rep.maxNormalPots ?? 0);
   if ($('input-auto-rep-maxdefeat')) $('input-auto-rep-maxdefeat').value = String(rep.maxConsecutiveDefeats || 3);
+  updateRepeatEstimateHint();
 }
 
 function renderAutoState(st) {
@@ -422,9 +429,55 @@ function fmtLocalTime(iso) {
   }
 }
 
+let latestStaminaInv = { known: false, limitedTotal: 0, normalSmallCount: 0, currentStamina: null };
+
+function updateRepeatEstimateHint() {
+  const el = $('auto-rep-est-hint');
+  if (!el) return;
+  const lim = Math.max(0, Number($('input-auto-rep-maxlim') && $('input-auto-rep-maxlim').value) || 0);
+  const nor = Math.max(0, Number($('input-auto-rep-maxnor') && $('input-auto-rep-maxnor').value) || 0);
+  const cur = (latestStaminaInv && latestStaminaInv.currentStamina !== null && latestStaminaInv.currentStamina !== undefined)
+    ? Number(latestStaminaInv.currentStamina)
+    : 0;
+  const totalStam = cur + (lim + nor) * 30;
+  const hardRuns = Math.floor(totalStam / 24);
+  const easyRuns = Math.floor(totalStam / 8);
+  el.textContent = T().autoRepEst ? T().autoRepEst(totalStam, hardRuns, easyRuns) : '';
+}
+
+function applyStaminaInventoryLimits(inv) {
+  if (!inv) return;
+  latestStaminaInv = inv;
+  const dict = T();
+  const hintEl = $('auto-stamina-inv-hint');
+  if (hintEl) {
+    hintEl.textContent = inv.known
+      ? dict.autoStaminaInv(inv.limitedTotal || 0, inv.normalSmallCount || 0)
+      : dict.autoStaminaInvWait;
+  }
+  if (inv.known) {
+    const maxLim = Math.max(0, Number(inv.limitedTotal) || 0);
+    const maxNor = Math.max(0, Number(inv.normalSmallCount) || 0);
+    for (const id of ['input-auto-act-maxlim', 'input-auto-twr-maxlim', 'input-auto-rep-maxlim']) {
+      const inp = $(id);
+      if (!inp) continue;
+      inp.max = String(maxLim);
+      if (Number(inp.value) > maxLim) inp.value = String(maxLim);
+    }
+    for (const id of ['input-auto-act-maxnor', 'input-auto-twr-maxnor', 'input-auto-rep-maxnor']) {
+      const inp = $(id);
+      if (!inp) continue;
+      inp.max = String(maxNor);
+      if (Number(inp.value) > maxNor) inp.value = String(maxNor);
+    }
+  }
+  updateRepeatEstimateHint();
+}
+
 function renderGrowthDashboard(data) {
   if (!data) return;
   latestGrowthData = data;
+  if (data.staminaInventory) applyStaminaInventoryLimits(data.staminaInventory);
   if (data.session) renderSessionGrowth(data.session);
   const el = $('growth-analytics-list');
   if (!el) return;
@@ -860,21 +913,33 @@ async function init() {
   $('btn-download-exe').addEventListener('click', () => api.openReleaseDownload());
 
   // Auto mode & growth analytics bindings
+  const clampLim = (v) => {
+    const n = Math.max(0, Number(v) || 0);
+    return latestStaminaInv.known ? Math.min(n, latestStaminaInv.limitedTotal || 0) : n;
+  };
+  const clampNor = (v) => {
+    const n = Math.max(0, Number(v) || 0);
+    return latestStaminaInv.known ? Math.min(n, latestStaminaInv.normalSmallCount || 0) : n;
+  };
   const collectAutoCfg = () => ({
     mode: $('sel-auto-mode').value,
     activity: {
       autoUseStamina: $('chk-auto-act-stamina').checked,
+      maxLimitedPots: clampLim($('input-auto-act-maxlim').value),
+      maxNormalPots: clampNor($('input-auto-act-maxnor').value),
       retryOnDefeat: $('chk-auto-act-retry').checked,
       maxConsecutiveDefeats: Math.max(1, Number($('input-auto-act-maxdefeat').value) || 3)
     },
     tower: {
       autoUseStamina: $('chk-auto-twr-stamina').checked,
+      maxLimitedPots: clampLim($('input-auto-twr-maxlim').value),
+      maxNormalPots: clampNor($('input-auto-twr-maxnor').value),
       retryOnDefeat: $('chk-auto-twr-retry').checked,
       maxConsecutiveDefeats: Math.max(1, Number($('input-auto-twr-maxdefeat').value) || 3)
     },
     repeat: {
-      maxWins: Math.max(1, Number($('input-auto-rep-maxwins').value) || 10),
-      maxStaminaPots: Math.max(0, Number($('input-auto-rep-maxpots').value) || 0),
+      maxLimitedPots: clampLim($('input-auto-rep-maxlim').value),
+      maxNormalPots: clampNor($('input-auto-rep-maxnor').value),
       maxConsecutiveDefeats: Math.max(1, Number($('input-auto-rep-maxdefeat').value) || 3)
     }
   });
@@ -887,13 +952,19 @@ async function init() {
 
   $('sel-auto-mode').addEventListener('change', saveAutoCfg);
   $('chk-auto-act-stamina').addEventListener('change', saveAutoCfg);
+  $('input-auto-act-maxlim').addEventListener('change', saveAutoCfg);
+  $('input-auto-act-maxnor').addEventListener('change', saveAutoCfg);
   $('chk-auto-act-retry').addEventListener('change', saveAutoCfg);
   $('input-auto-act-maxdefeat').addEventListener('change', saveAutoCfg);
   $('chk-auto-twr-stamina').addEventListener('change', saveAutoCfg);
+  $('input-auto-twr-maxlim').addEventListener('change', saveAutoCfg);
+  $('input-auto-twr-maxnor').addEventListener('change', saveAutoCfg);
   $('chk-auto-twr-retry').addEventListener('change', saveAutoCfg);
   $('input-auto-twr-maxdefeat').addEventListener('change', saveAutoCfg);
-  $('input-auto-rep-maxwins').addEventListener('change', saveAutoCfg);
-  $('input-auto-rep-maxpots').addEventListener('change', saveAutoCfg);
+  $('input-auto-rep-maxlim').addEventListener('input', updateRepeatEstimateHint);
+  $('input-auto-rep-maxnor').addEventListener('input', updateRepeatEstimateHint);
+  $('input-auto-rep-maxlim').addEventListener('change', saveAutoCfg);
+  $('input-auto-rep-maxnor').addEventListener('change', saveAutoCfg);
   $('input-auto-rep-maxdefeat').addEventListener('change', saveAutoCfg);
 
   $('btn-auto-start').addEventListener('click', async () => {

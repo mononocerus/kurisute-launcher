@@ -76,7 +76,20 @@ try {
   $imgW = [double]$dec.PixelWidth
   $imgH = [double]$dec.PixelHeight
 
-  $eng = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage((New-Object Windows.Globalization.Language($Lang)))
+  $eng = $null
+  if ($Lang -eq 'auto') {
+    $eng = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+    if ($null -eq $eng) {
+      foreach ($tag in @('zh-Hans-CN', 'en-US', 'ja', 'zh-Hant-TW')) {
+        try {
+          $eng = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage((New-Object Windows.Globalization.Language($tag)))
+          if ($null -ne $eng) { break }
+        } catch {}
+      }
+    }
+  } else {
+    $eng = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage((New-Object Windows.Globalization.Language($Lang)))
+  }
   if ($null -eq $eng) {
     $fs.Close()
     Write-Output '{"error":"NO_JA_OCR_PACK","lines":[]}'

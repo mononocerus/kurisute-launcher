@@ -233,6 +233,76 @@ function formatStageName(stageId, eventNames = null, lang = 'zh') {
   return lang === 'ja' ? `ステージ ${s}` : `关卡 ${s}`;
 }
 
+function extractStaminaBag(buf, depth = 0, out = new Map()) {
+  if (!buf || buf.length < 10 || depth > 4) return out;
+  const fields = decodeProtoFields(buf);
+  let itemId = null;
+  let count = 0;
+  const subs = [];
+  for (const f of fields) {
+    if (f.fn === 1 && f.wt === 2 && f.buf && f.buf.length === 8) {
+      const s = f.buf.toString('ascii');
+      if (/^241[12]\d{4}$/.test(s)) itemId = s;
+    } else if (f.fn === 2 && f.wt === 0) {
+      count = f.val;
+    } else if (f.wt === 2 && f.buf && f.buf.length >= 10) {
+      subs.push(f.buf);
+    }
+  }
+  if (itemId) {
+    out.set(itemId, count);
+  } else {
+    for (const s of subs) extractStaminaBag(s, depth + 1, out);
+  }
+  return out;
+}
+
+function loadStageCostsFromTable(dataDir) {
+  const map = new Map(); // stageId -> { stamina, isBoss, tier, num }
+  try {
+    const dir = path.join(dataDir, 'patched-bundles');
+    if (!fs.existsSync(dir)) return map;
+    const files = fs.readdirSync(dir).filter((f) => /-table-(sc|tw)-.*\.bundle$/i.test(f));
+    if (!files.length) return map;
+    const buf = fs.readFileSync(path.join(dir, files[0]));
+    const readU16Str = (pos) => {
+      if (pos + 2 > buf.length) return ['', buf.length];
+      const len = buf.readUInt16BE(pos);
+      pos += 2;
+      if (pos + len > buf.length) return ['', buf.length];
+      return [buf.subarray(pos, pos + len).toString('utf8'), pos + len];
+    };
+    // Scan activity stage rows: [00 07 5[123]00xxx][00 04 E00x]
+    let pos = 0;
+    const eMarker = Buffer.from('\x00\x04E0', 'utf8');
+    while ((pos = buf.indexOf(eMarker, pos)) !== -1) {
+      if (pos >= 9 && buf[pos - 9] === 0 && buf[pos - 8] === 7) {
+        const sid = buf.subarray(pos - 7, pos).toString('ascii');
+        if (/^5[123]\d{5}$/.test(sid)) {
+          let cur = pos - 9;
+          const cols = [];
+          for (let c = 0; c < 9; c++) {
+            const [v, n] = readU16Str(cur);
+            cols.push(v);
+            cur = n;
+          }
+          const stamina = parseInt(cols[5], 10);
+          if (!Number.isNaN(stamina) && stamina >= 0 && stamina <= 200) {
+            map.set(sid, {
+              stamina,
+              isBoss: cols[4] === '2',
+              tier: parseInt(cols[7], 10) || parseInt(sid[1], 10),
+              num: parseInt(cols[8], 10) || (parseInt(sid.slice(5), 10) + 1)
+            });
+          }
+        }
+      }
+      pos += 4;
+    }
+  } catch (_) {}
+  return map;
+}
+
 class GrowthTracker {
   constructor({ dataDir, onUpdate }) {
     this.dataDir = dataDir;
@@ -240,6 +310,10 @@ class GrowthTracker {
     this.onUpdate = onUpdate || (() => {});
 
     this.charSnapshots = new Map(); // charId -> { id, hp, attrs, skillSum }
+    this.staminaBag = new Map();    // itemId (2411xxxx / 2412xxxx) -> count
+    this.staminaBagKnown = false;
+    this.currentStamina = null;
+    this.stageMeta = loadStageCostsFromTable(dataDir);
     const loadedNames = loadGameNamesFromTable(dataDir);
     this.charNames = loadedNames.charMap;
     this.charNamesJa = loadedNames.charMapJa;
@@ -331,6 +405,33 @@ class GrowthTracker {
       const m = buf.toString('latin1').match(/(51|52|53|88|96)\d{5}/);
       if (m) this.currentStageId = m[0];
       return;
+    }
+
+    // Extract live current stamina from top Field 7 -> f7 (present in 101, 3035, 3055)
+    if (msgId === 101 || msgId === 3035 || msgId === 3055) {
+      const top = decodeProtoFields(buf);
+      for (const f of top) {
+        if (f.fn === 7 && f.wt === 2 && f.buf) {
+          const sub = decodeProtoFields(f.buf);
+          const sf = sub.find((x) => x.fn === 7 && x.wt === 0);
+          if (sf) this.currentStamina = sf.val;
+        }
+      }
+    }
+
+    if (msgId === 101 || msgId === 1020) {
+      const bag = extractStaminaBag(buf);
+      if (bag.size > 0) {
+        for (const [itemId, cnt] of bag.entries()) {
+          this.staminaBag.set(itemId, cnt);
+        }
+        this.staminaBagKnown = true;
+        if (msgId === 1020 && this.currentStamina !== null) {
+          this.currentStamina = Math.min(999, this.currentStamina + 30);
+        }
+        this._notify();
+      }
+      if (msgId === 1020) return;
     }
 
     if (msgId === 101) {
@@ -520,10 +621,40 @@ class GrowthTracker {
     };
   }
 
+  getStageMeta(stageId) {
+    if (!stageId) return null;
+    if (this.stageMeta.size === 0) this.stageMeta = loadStageCostsFromTable(this.dataDir);
+    return this.stageMeta.get(String(stageId)) || null;
+  }
+
+  getStaminaInventory() {
+    const limitedBatches = [];
+    let limitedTotal = 0;
+    let normalSmallCount = 0;
+    for (const [id, cnt] of this.staminaBag.entries()) {
+      if (cnt <= 0) continue;
+      if (id.startsWith('2412')) {
+        limitedBatches.push({ id, count: cnt });
+        limitedTotal += cnt;
+      } else if (id === '24110001') {
+        normalSmallCount = cnt;
+      }
+    }
+    limitedBatches.sort((a, b) => a.id.localeCompare(b.id));
+    return {
+      known: this.staminaBagKnown,
+      limitedTotal,
+      limitedBatches,
+      normalSmallCount,
+      currentStamina: this.currentStamina
+    };
+  }
+
   getDashboardData(filter = {}) {
     return {
       session: this.getSessionSummary(),
-      stats: this.queryStats(filter)
+      stats: this.queryStats(filter),
+      staminaInventory: this.getStaminaInventory()
     };
   }
 

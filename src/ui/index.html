@@ -126,10 +126,12 @@
 
       <div class="card">
         <label class="field-label" data-i18n="fgFpsLabel">前台帧率上限（实时生效，降为 30 FPS 可直接让风扇安静）</label>
-        <div class="seg-group" id="fg-fps-group">
+        <div class="seg-group seg-grid-3" id="fg-fps-group">
           <button class="seg-btn" data-fg-fps="30" data-i18n="fgFps30">30 FPS (推荐)</button>
           <button class="seg-btn" data-fg-fps="45" data-i18n="fgFps45">45 FPS</button>
           <button class="seg-btn" data-fg-fps="60" data-i18n="fgFps60">60 FPS</button>
+          <button class="seg-btn" data-fg-fps="120" data-i18n="fgFps120">120 FPS</button>
+          <button class="seg-btn" data-fg-fps="144" data-i18n="fgFps144">144 FPS</button>
           <button class="seg-btn" data-fg-fps="0" data-i18n="fgFps0">不限</button>
         </div>
       </div>
@@ -147,9 +149,12 @@
 
       <div class="card">
         <label class="field-label" data-i18n="dprLabel">画面渲染分辨率倍率（防止高分屏/系统缩放导致显卡超采起飞）</label>
-        <div class="seg-group" id="dpr-group">
+        <div class="seg-group seg-grid-3" id="dpr-group">
+          <button class="seg-btn" data-dpr="0.6" data-i18n="dpr06">0.6x 极省</button>
           <button class="seg-btn" data-dpr="0.8" data-i18n="dpr08">0.8x 低功耗</button>
           <button class="seg-btn" data-dpr="1" data-i18n="dpr1">1.0x 标准</button>
+          <button class="seg-btn" data-dpr="1.5" data-i18n="dpr15">1.5x 超清</button>
+          <button class="seg-btn" data-dpr="2" data-i18n="dpr2">2.0x 极致</button>
           <button class="seg-btn" data-dpr="0" data-i18n="dpr0">跟随系统</button>
         </div>
         <div class="mt8">
@@ -253,8 +258,18 @@
         <div id="auto-cfg-activity" class="mt8">
           <label class="check-row">
             <input type="checkbox" id="chk-auto-act-stamina" />
-            <span><span data-i18n="autoUseStamina">自动使用体力药</span> <em class="tag-wip" data-i18n="tagWip">待接入</em></span>
+            <span data-i18n="autoUseStamina">自动使用体力药</span>
           </label>
+          <div id="auto-act-stamina-rows" class="hidden">
+            <div class="row-between mt8">
+              <span class="hint" style="margin:0;" data-i18n="autoMaxLimitedPots">最多使用限时体力药</span>
+              <input id="input-auto-act-maxlim" type="number" min="0" max="999" value="5" style="width:74px;" />
+            </div>
+            <div class="row-between mt8">
+              <span class="hint" style="margin:0;" data-i18n="autoMaxNormalPots">最多使用普通体力药</span>
+              <input id="input-auto-act-maxnor" type="number" min="0" max="999" value="0" style="width:74px;" />
+            </div>
+          </div>
           <label class="check-row">
             <input type="checkbox" id="chk-auto-act-retry" />
             <span data-i18n="autoRetryDefeat">失败后再战</span>
@@ -269,8 +284,18 @@
         <div id="auto-cfg-tower" class="mt8 hidden">
           <label class="check-row">
             <input type="checkbox" id="chk-auto-twr-stamina" />
-            <span><span data-i18n="autoUseStamina">自动使用体力药</span> <em class="tag-wip" data-i18n="tagWip">待接入</em></span>
+            <span data-i18n="autoUseStamina">自动使用体力药</span>
           </label>
+          <div id="auto-twr-stamina-rows" class="hidden">
+            <div class="row-between mt8">
+              <span class="hint" style="margin:0;" data-i18n="autoMaxLimitedPots">最多使用限时体力药</span>
+              <input id="input-auto-twr-maxlim" type="number" min="0" max="999" value="5" style="width:74px;" />
+            </div>
+            <div class="row-between mt8">
+              <span class="hint" style="margin:0;" data-i18n="autoMaxNormalPots">最多使用普通体力药</span>
+              <input id="input-auto-twr-maxnor" type="number" min="0" max="999" value="0" style="width:74px;" />
+            </div>
+          </div>
           <label class="check-row">
             <input type="checkbox" id="chk-auto-twr-retry" />
             <span data-i18n="autoRetryDefeat">失败后再战</span>
@@ -283,13 +308,15 @@
 
         <!-- Repeat Battle Options -->
         <div id="auto-cfg-repeat" class="mt8 hidden">
+          <div id="auto-stamina-inv-hint" class="hint" style="margin:0 0 4px 0;color:#93c5fd;">背包体力药：进入游戏后自动同步</div>
+          <div id="auto-rep-est-hint" class="hint" style="margin:0 0 6px 0;color:#86efac;"></div>
           <div class="row-between mt8">
-            <span class="hint" style="margin:0;" data-i18n="autoMaxWins">最多胜利次数</span>
-            <input id="input-auto-rep-maxwins" type="number" min="1" max="999" value="10" style="width:74px;" />
+            <span class="hint" style="margin:0;" data-i18n="autoMaxLimitedPots">最多使用限时体力药</span>
+            <input id="input-auto-rep-maxlim" type="number" min="0" max="999" value="0" style="width:74px;" />
           </div>
           <div class="row-between mt8">
-            <span class="hint" style="margin:0;"><span data-i18n="autoMaxPots">最大使用体力药上限</span> <em class="tag-wip" data-i18n="tagWip">待接入</em></span>
-            <input id="input-auto-rep-maxpots" type="number" min="0" max="999" value="0" style="width:74px;" />
+            <span class="hint" style="margin:0;" data-i18n="autoMaxNormalPots">最多使用普通体力药</span>
+            <input id="input-auto-rep-maxnor" type="number" min="0" max="999" value="0" style="width:74px;" />
           </div>
           <div class="row-between mt8">
             <span class="hint" style="margin:0;" data-i18n="autoMaxDefeat">最大连续失败次数（达上限点放弃）</span>

@@ -826,3 +826,9 @@ input:focus, select:focus {
   border-top: 1px dashed #253147;
   padding-top: 5px;
 }
+
+.seg-group.seg-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 5px;
+}

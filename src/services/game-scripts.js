@@ -66,7 +66,8 @@ function buildPerfOptimizerSource(perfCfg) {
           if (entry.canceled) return;
           const cap = currentTargetFps();
           if (cap > 0) {
-            const minInterval = (1000 / cap) - 2.2;
+            const tol = cap >= 90 ? 0.6 : 1.8;
+            const minInterval = (1000 / cap) - tol;
             if (lastFrameTime > 0 && (ts - lastFrameTime) < minInterval) {
               entry.nativeId = origRAF(step);
               return;
@@ -341,7 +342,7 @@ const GAME_PROTO_OBSERVER_SOURCE = `
     if (window.__crystalProtoObserverInstalled) return;
     window.__crystalProtoObserverInstalled = true;
 
-    const WATCH_IDS = { 101: 1, 1024: 1, 1025: 1, 1026: 1, 1046: 1, 1068: 1, 3035: 1, 3055: 1, 3039: 1, 3053: 1 };
+    const WATCH_IDS = { 101: 1, 1020: 1, 1024: 1, 1025: 1, 1026: 1, 1046: 1, 1068: 1, 3035: 1, 3055: 1, 3039: 1, 3053: 1 };
     function readMsgId(u8) {
       if (!u8 || u8.length < 2 || u8[0] !== 8) return 0;
       let r = 0, s = 0, i = 1;
