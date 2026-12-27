@@ -126,12 +126,10 @@
 
       <div class="card">
         <label class="field-label" data-i18n="fgFpsLabel">前台帧率上限（实时生效，降为 30 FPS 可直接让风扇安静）</label>
-        <div class="seg-group seg-grid-3" id="fg-fps-group">
+        <div class="seg-group" id="fg-fps-group">
           <button class="seg-btn" data-fg-fps="30" data-i18n="fgFps30">30 FPS (推荐)</button>
           <button class="seg-btn" data-fg-fps="45" data-i18n="fgFps45">45 FPS</button>
           <button class="seg-btn" data-fg-fps="60" data-i18n="fgFps60">60 FPS</button>
-          <button class="seg-btn" data-fg-fps="120" data-i18n="fgFps120">120 FPS</button>
-          <button class="seg-btn" data-fg-fps="144" data-i18n="fgFps144">144 FPS</button>
           <button class="seg-btn" data-fg-fps="0" data-i18n="fgFps0">不限</button>
         </div>
       </div>
@@ -148,19 +146,12 @@
       </div>
 
       <div class="card">
-        <label class="field-label" data-i18n="dprLabel">画面渲染分辨率倍率（防止高分屏/系统缩放导致显卡超采起飞）</label>
-        <div class="seg-group seg-grid-3" id="dpr-group">
-          <button class="seg-btn" data-dpr="0.6" data-i18n="dpr06">0.6x 极省</button>
-          <button class="seg-btn" data-dpr="0.8" data-i18n="dpr08">0.8x 低功耗</button>
-          <button class="seg-btn" data-dpr="1" data-i18n="dpr1">1.0x 标准</button>
-          <button class="seg-btn" data-dpr="1.5" data-i18n="dpr15">1.5x 超清</button>
-          <button class="seg-btn" data-dpr="2" data-i18n="dpr2">2.0x 极致</button>
-          <button class="seg-btn" data-dpr="0" data-i18n="dpr0">跟随系统</button>
-        </div>
-        <div class="mt8">
-          <button id="btn-perf-apply-reload" class="primary-btn full" data-i18n="btnApplyDpr">刷新游戏使新渲染倍率生效</button>
-        </div>
-        <p class="hint" data-i18n="dprHint">高分屏笔记本锁定 1.0x 后，显卡像素填充量可直降 55%~75%，画质几乎无损。</p>
+        <label class="check-row">
+          <input type="checkbox" id="chk-ssaa" />
+          <span data-i18n="ssaaLabel">超采样抗锯齿（SSAA）</span>
+        </label>
+        <p class="hint" data-i18n="ssaaHint">默认启用锐化、色彩增强和 FXAA。超采样会增加显卡负载，刷新后生效。</p>
+        <button id="btn-perf-apply-reload" class="primary-btn full mt8" data-i18n="btnApplyDpr">刷新游戏并应用</button>
       </div>
 
       <div class="card">
@@ -246,6 +237,16 @@
         <button class="close-btn" data-close>✕</button>
       </div>
 
+      <div class="seg-group training-tabs">
+        <button class="seg-btn active" id="training-auto"></button>
+        <button class="seg-btn" id="training-roster"></button>
+        <button class="seg-btn" id="training-plan"></button>
+      </div>
+      <button id="training-stop" class="danger-btn full hidden" data-i18n="btnAutoStop">停止运行</button>
+      <div id="training-content" class="hidden">
+        <input id="training-search" type="search" maxlength="60" />
+        <div id="training-list"></div>
+      </div>
       <div class="card auto-card">
         <div class="section-title" data-i18n="autoModeTitle">自动模式</div>
         <select id="sel-auto-mode">
@@ -411,6 +412,7 @@
 
   <div id="toast" class="toast hidden"></div>
   <script src="./i18n.js"></script>
+  <script src="./training.js"></script>
   <script src="./renderer.js"></script>
 </body>
 </html>

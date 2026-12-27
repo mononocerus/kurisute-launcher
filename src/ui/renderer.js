@@ -297,9 +297,7 @@ function renderPerfStatus(perf) {
   document.querySelectorAll('[data-bg-fps]').forEach(btn => {
     btn.classList.toggle('active', Number(btn.dataset.bgFps) === Number(cfg.bgFps));
   });
-  document.querySelectorAll('[data-dpr]').forEach(btn => {
-    btn.classList.toggle('active', Number(btn.dataset.dpr) === Number(cfg.dprScale));
-  });
+  $('chk-ssaa').checked = !!cfg.ssaa;
   if ($('chk-block-trackers')) {
     $('chk-block-trackers').checked = cfg.blockTrackers !== false;
   }
@@ -366,6 +364,7 @@ function renderAutoConfig() {
 function renderAutoState(st) {
   if (!st) return;
   const running = !!st.running;
+  $('training-stop').classList.toggle('hidden', !running);
   if ($('tab-auto')) $('tab-auto').classList.toggle('auto-running', running);
   if ($('btn-auto-start')) $('btn-auto-start').classList.toggle('hidden', running);
   if ($('btn-auto-stop')) $('btn-auto-stop').classList.toggle('hidden', !running);
@@ -375,7 +374,7 @@ function renderAutoState(st) {
     $('auto-run-badge').classList.toggle('ok', running);
   }
   if ($('auto-status-msg')) {
-    $('auto-status-msg').textContent = (running && st.message) ? st.message : (T().autoIdleHint || st.message || '');
+    $('auto-status-msg').textContent = st.message || T().autoIdleHint || '';
   }
   if ($('auto-stat-wins')) {
     $('auto-stat-wins').textContent = st.targetWins > 0 ? `${st.wins}/${st.targetWins}` : String(st.wins || 0);
@@ -477,6 +476,7 @@ function applyStaminaInventoryLimits(inv) {
 function renderGrowthDashboard(data) {
   if (!data) return;
   latestGrowthData = data;
+  training.update(data.training, curLang);
   if (data.staminaInventory) applyStaminaInventoryLimits(data.staminaInventory);
   if (data.session) renderSessionGrowth(data.session);
   const el = $('growth-analytics-list');
@@ -659,7 +659,10 @@ function renderGachaPanel(state) {
   }
 }
 
+const training = createTrainingPanel(showToast);
 async function init() {
+  training.update(null, curLang);
+  $('training-stop').onclick = () => $('btn-auto-stop').click();
   appState = await api.getInitialState();
   const initMode = appState.ui && (appState.ui.appLanguage === 'en' || appState.ui.appLanguage === 'orig')
     ? appState.ui.appLanguage
@@ -852,13 +855,10 @@ async function init() {
       renderPerfStatus(st);
     });
   });
-  document.querySelectorAll('[data-dpr]').forEach(btn => {
-    btn.addEventListener('click', async () => {
-      const dprScale = Number(btn.dataset.dpr);
-      const st = await api.updatePerfSettings({ dprScale });
-      appState.perf = st;
-      renderPerfStatus(st);
-    });
+  $('chk-ssaa').addEventListener('change', async (e) => {
+    const st = await api.updatePerfSettings({ ssaa: e.target.checked });
+    appState.perf = st;
+    renderPerfStatus(st);
   });
   $('btn-perf-apply-reload').addEventListener('click', () => api.reloadGame());
   $('chk-block-trackers').addEventListener('change', async (e) => {

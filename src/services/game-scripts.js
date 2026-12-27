@@ -1,5 +1,178 @@
 'use strict';
 
+// Serialized into the game frame. Use the game's WebGL2 drawing buffer directly
+// so the game, OCR and capturePage all see the same pixels and CSS coordinates.
+function installUnityEffects() {
+  if (typeof WebGL2RenderingContext === 'undefined') return null;
+  const vertex = `#version 300 es
+    out vec2 uv;
+    void main() {
+      uv = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
+      gl_Position = vec4(uv * 2.0 - 1.0, 0.0, 1.0);
+    }`;
+  const fragment = `#version 300 es
+    precision highp float;
+    uniform sampler2D frame;
+    in vec2 uv;
+    out vec4 color;
+    float luma(vec3 c) { return dot(c, vec3(.299, .587, .114)); }
+
+    // FXAA direction search on high-contrast edges. Reject taps outside the local range.
+    vec3 fxaa(vec3 c, vec2 px) {
+      float a = luma(texture(frame, uv + vec2(-px.x, px.y)).rgb);
+      float b = luma(texture(frame, uv + px).rgb);
+      float d = luma(texture(frame, uv - px).rgb);
+      float e = luma(texture(frame, uv + vec2(px.x, -px.y)).rgb);
+      float low = min(luma(c), min(min(a,b), min(d,e)));
+      float high = max(luma(c), max(max(a,b), max(d,e)));
+      if (high - low < max(.06, high * .15)) return c;
+      vec2 dir = vec2((a+b)-(d+e), (a+d)-(b+e));
+      float reduce = max((a+b+d+e) / 32.0, .008);
+      dir = clamp(dir / (min(abs(dir.x), abs(dir.y)) + reduce), -6.0, 6.0) * px;
+      vec3 nearPair = .5 * (texture(frame, uv - dir/6.0).rgb + texture(frame, uv + dir/6.0).rgb);
+      vec3 farPair = .5 * nearPair + .25 * (texture(frame, uv - dir*.5).rgb + texture(frame, uv + dir*.5).rgb);
+      float y = luma(farPair);
+      return mix(c, y < low || y > high ? nearPair : farPair, .75);
+    }
+    void main() {
+      vec2 px = 1.0 / vec2(textureSize(frame, 0));
+      vec4 raw = texture(frame, uv);
+      vec3 n = texture(frame, uv + vec2(0., px.y)).rgb;
+      vec3 s = texture(frame, uv - vec2(0., px.y)).rgb;
+      vec3 w = texture(frame, uv - vec2(px.x, 0.)).rgb;
+      vec3 e = texture(frame, uv + vec2(px.x, 0.)).rgb;
+      // Contrast-adaptive five-tap sharpening, reduced at sharp edges and near clipping.
+      vec3 lo = min(raw.rgb, min(min(n,s), min(w,e)));
+      vec3 hi = max(raw.rgb, max(max(n,s), max(w,e)));
+      vec3 wt = -.135 * sqrt(clamp(min(lo, 1.-hi) / max(hi, vec3(.001)), 0., 1.));
+      vec3 sharp = (raw.rgb + wt*(n+s+w+e)) / (1. + 4.*wt);
+      vec3 rgb = fxaa(raw.rgb, px) + (sharp - raw.rgb) * (1. - smoothstep(.12, .6, luma(hi-lo)));
+      color = vec4(clamp(mix(vec3(luma(rgb)), rgb, 1.055), 0., 1.), raw.a);
+    }`;
+
+  function init(gl) {
+    const program = gl.createProgram();
+    for (const [type, source] of [[gl.VERTEX_SHADER, vertex], [gl.FRAGMENT_SHADER, fragment]]) {
+      const shader = gl.createShader(type);
+      gl.shaderSource(shader, source);
+      gl.compileShader(shader);
+      gl.attachShader(program, shader);
+      gl.deleteShader(shader);
+    }
+    gl.linkProgram(program);
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+      gl.deleteProgram(program);
+      throw new Error('Shader unavailable');
+    }
+    const vao = gl.createVertexArray();
+    const texture = gl.createTexture();
+    if (!vao || !texture) throw new Error('GL resources unavailable');
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    return { program, texture, vao, width: 0, height: 0 };
+  }
+
+  let resources, context, dirty = false, disabled = false;
+  const proto = WebGL2RenderingContext.prototype;
+  const draw = proto.drawArrays;
+  function render(gl) {
+    const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
+    if (!w || !h || gl.isContextLost() || gl.getParameter(gl.TRANSFORM_FEEDBACK_ACTIVE)) return;
+    const active = gl.getParameter(gl.ACTIVE_TEXTURE);
+    const program = gl.getParameter(gl.CURRENT_PROGRAM);
+    const vao = gl.getParameter(gl.VERTEX_ARRAY_BINDING);
+    const read = gl.getParameter(gl.READ_FRAMEBUFFER_BINDING);
+    const dest = gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING);
+    const viewport = gl.getParameter(gl.VIEWPORT);
+    const mask = gl.getParameter(gl.COLOR_WRITEMASK);
+    const flags = [gl.BLEND, gl.CULL_FACE, gl.DEPTH_TEST, gl.SCISSOR_TEST, gl.STENCIL_TEST,
+      gl.SAMPLE_COVERAGE, gl.SAMPLE_ALPHA_TO_COVERAGE, gl.RASTERIZER_DISCARD].filter(f => gl.isEnabled(f));
+    gl.activeTexture(gl.TEXTURE0);
+    const binding = gl.getParameter(gl.TEXTURE_BINDING_2D);
+    const sampler = gl.getParameter(gl.SAMPLER_BINDING);
+    try {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      if (gl.getParameter(gl.READ_BUFFER) !== gl.BACK || gl.getParameter(gl.DRAW_BUFFER0) !== gl.BACK) return;
+      if (!resources) resources = init(gl);
+      const r = resources;
+      gl.bindTexture(gl.TEXTURE_2D, r.texture);
+      gl.bindSampler(0, null);
+      if (w !== r.width || h !== r.height) {
+        // An opaque default framebuffer cannot be copied into RGBA on ANGLE.
+        const format = gl.getContextAttributes().alpha ? gl.RGBA : gl.RGB;
+        gl.copyTexImage2D(gl.TEXTURE_2D, 0, format, 0, 0, w, h, 0);
+        r.width = w;
+        r.height = h;
+      } else {
+        gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 0, 0, w, h);
+      }
+      for (const flag of flags) gl.disable(flag);
+      gl.viewport(0, 0, w, h);
+      gl.colorMask(true, true, true, true);
+      gl.bindVertexArray(r.vao);
+      gl.useProgram(r.program);
+      draw.call(gl, gl.TRIANGLES, 0, 3);
+    } finally {
+      gl.useProgram(program);
+      gl.bindVertexArray(vao);
+      gl.colorMask(...mask);
+      gl.viewport(...viewport);
+      for (const flag of flags) gl.enable(flag);
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, read);
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, dest);
+      gl.bindSampler(0, sampler);
+      gl.bindTexture(gl.TEXTURE_2D, binding);
+      gl.activeTexture(active);
+    }
+  }
+
+  // Observe the first Unity frame even if the injection arrived after getContext().
+  // Only present when Unity actually drew to the screen, never when it rendered offscreen.
+  const offscreen = new WeakSet();
+  const bind = proto.bindFramebuffer;
+  proto.bindFramebuffer = function (target, fb) {
+    bind.call(this, target, fb);
+    if (target !== this.READ_FRAMEBUFFER) {
+      if (fb) offscreen.add(this);
+      else offscreen.delete(this);
+    }
+  };
+  for (const name of ['drawArrays', 'drawElements', 'drawArraysInstanced', 'drawElementsInstanced', 'blitFramebuffer']) {
+    const original = proto[name];
+    proto[name] = function () {
+      original.apply(this, arguments);
+      if (offscreen.has(this)) return;
+      if (context !== this) {
+        const canvas = this.canvas;
+        if (!canvas || (canvas.id !== 'unity-canvas' && canvas.parentElement?.id !== 'unity-container')) return;
+        context = this;
+        resources = null;
+        disabled = false;
+        canvas.addEventListener('webglcontextrestored', () => {
+          offscreen.delete(this);
+          if (context !== this) return;
+          resources = null;
+          disabled = dirty = false;
+        });
+      }
+      dirty = true;
+    };
+  }
+  return () => {
+    if (!dirty || disabled) return;
+    dirty = false;
+    try {
+      render(context);
+    } catch (_) {
+      disabled = true;
+      console.warn('Game post-processing disabled for this WebGL context');
+    }
+  };
+}
+
 // 0. Performance & Power-Saving Optimizer (FPS limiter + DPR cap + live FPS telemetry)
 function buildPerfOptimizerSource(perfCfg) {
   const fgFps = Number(perfCfg && perfCfg.fgFps !== undefined ? perfCfg.fgFps : 30);
@@ -13,13 +186,20 @@ function buildPerfOptimizerSource(perfCfg) {
     if (!host.endsWith('.cloudfront.net') && host !== 'games.mofushippo.com') return;
 
     // 1. Lock devicePixelRatio BEFORE Unity creates the WebGL canvas (prevents 2K/4K overdraw on HiDPI laptops)
-    const targetDpr = ${dprScale};
-    if (targetDpr > 0 && !window.__crystalDprLocked) {
+    const ssaa = ${dprScale > 1};
+    if (!window.__crystalDprLocked) {
       window.__crystalDprLocked = true;
       try {
+        const nativeDpr = Object.getOwnPropertyDescriptor(window, 'devicePixelRatio')?.get;
+        const initialDpr = window.devicePixelRatio || 1;
         Object.defineProperty(window, 'devicePixelRatio', {
           configurable: true,
-          get: function () { return targetDpr; }
+          get: function () {
+            if (!ssaa) return 1;
+            const physical = nativeDpr ? nativeDpr.call(window) : initialDpr;
+            const cssHeight = Math.max(1, Math.min(window.innerHeight, window.innerWidth * 9 / 16));
+            return Math.max(1, Math.min(physical * 1.5, 2160 / cssHeight));
+          }
         });
       } catch (_) {}
     }
@@ -27,6 +207,8 @@ function buildPerfOptimizerSource(perfCfg) {
     // 2. Live-adjustable requestAnimationFrame FPS limiter
     if (!window.__crystalPerfInstalled) {
       window.__crystalPerfInstalled = true;
+      let present = null;
+      try { present = (${installUnityEffects.toString()})(); } catch (_) {}
       const state = {
         fgFps: ${fgFps},
         bgFps: ${bgFps},
@@ -68,14 +250,14 @@ function buildPerfOptimizerSource(perfCfg) {
           if (cap > 0) {
             const tol = cap >= 90 ? 0.6 : 1.8;
             const minInterval = (1000 / cap) - tol;
-            if (lastFrameTime > 0 && (ts - lastFrameTime) < minInterval) {
+            if (lastFrameTime > 0 && ts !== lastFrameTime && (ts - lastFrameTime) < minInterval) {
               entry.nativeId = origRAF(step);
               return;
             }
           }
           pending.delete(myId);
+          if (ts !== lastFrameTime) renderedFrames++;
           lastFrameTime = ts;
-          renderedFrames++;
           const elapsed = ts - lastReportTime;
           if (elapsed >= 1500) {
             const fps = Math.round((renderedFrames * 1000) / elapsed);
@@ -89,7 +271,11 @@ function buildPerfOptimizerSource(perfCfg) {
               dpr: window.devicePixelRatio
             }));
           }
-          cb(ts);
+          try {
+            cb(ts);
+          } finally {
+            if (present) present();
+          }
         }
 
         entry.nativeId = origRAF(step);
@@ -362,11 +548,25 @@ const GAME_PROTO_OBSERVER_SOURCE = `
       }
       return btoa(bin);
     }
+    // Awakening and inventory updates may use different reply IDs by operation.
+    // Match the protobuf field itself, not a number embedded in arbitrary text.
+    function isTrainingReply(msgId, u8) {
+      if (msgId < 1000 || msgId > 9999 || u8.length > 512 * 1024) return false;
+      for (let i = 3; i + 10 <= u8.length; i++) {
+        if (u8[i] !== 10 || u8[i + 1] !== 8) continue;
+        const start = i + 2;
+        if (u8[start] !== 49 && u8[start] !== 50) continue;
+        const id = String.fromCharCode(...u8.subarray(start, start + 8));
+        if (/^1[0-9]{5}1[123]$/.test(id)) return true;
+        if (/^20[89][123]000[1-9]$/.test(id) && u8[start + 8] === 16 && start + 9 < u8.length) return true;
+      }
+      return false;
+    }
     function emitIfWatched(buf) {
       try {
         const u8 = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
         const msgId = readMsgId(u8);
-        if (!WATCH_IDS[msgId]) return;
+        if (!WATCH_IDS[msgId] && !isTrainingReply(msgId, u8)) return;
         console.info('__CRYSTAL_PROTO__:' + JSON.stringify({ msgId, len: u8.length, b64: toBase64(u8) }));
       } catch (_) {}
     }

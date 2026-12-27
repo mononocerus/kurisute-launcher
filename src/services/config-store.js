@@ -42,7 +42,7 @@ const DEFAULT_CONFIG = {
   performance: {
     fgFps: 30,       // 0 = 不限, 60, 45, 30
     bgFps: 15,       // 最小化/后台自动降帧: 10, 15, 20, 30
-    dprScale: 1.0,   // 0 = 跟随系统, 1.0 = 标准清晰, 0.8 = 静音省电
+    dprScale: 1.0,   // 1 = standard, 1.5 = SSAA
     blockTrackers: true
   },
   auto: {
@@ -84,10 +84,22 @@ function deepMerge(target, source) {
   return out;
 }
 
+// Preserve the uncapped option (0) and migrate retired foreground presets.
+function normalizeFps(config) {
+  const fps = Number(config.performance?.fgFps);
+  if (fps === 120 || fps === 144) {
+    config.performance = { ...config.performance, fgFps: 60 };
+  }
+  // Old high-DPI settings were absolute, so projecting them onto physical DPR could overload GPUs.
+  if (config.performance?.ssaa !== true) config.performance = { ...config.performance, ssaa: false, dprScale: 1 };
+  else config.performance = { ...config.performance, dprScale: 1.5 };
+  return config;
+}
+
 class ConfigStore {
   constructor(userDataPath) {
     this.filePath = path.join(userDataPath, 'launcher-config.json');
-    this.data = this._load();
+    this.data = normalizeFps(this._load());
   }
 
   _load() {
@@ -117,7 +129,7 @@ class ConfigStore {
   }
 
   update(patch) {
-    this.data = deepMerge(this.data, patch);
+    this.data = normalizeFps(deepMerge(this.data, patch));
     this.save();
     return this.data;
   }

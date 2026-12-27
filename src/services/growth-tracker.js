@@ -2,6 +2,8 @@
 
 const fs = require('fs');
 const path = require('path');
+const { TrainingPlanner } = require('./training-planner');
+const { newestTable, parseSources, availableSources } = require('./training-sources');
 
 /**
  * Character Combat Power Growth Tracker & Analyzer (Exact Protobuf + Official CN Card Names).
@@ -149,11 +151,9 @@ function loadGameNamesFromTable(dataDir) {
   const eventMap = new Map();
   const eventMapJa = new Map();
   try {
-    const dir = path.join(dataDir, 'patched-bundles');
-    if (!fs.existsSync(dir)) return { charMap, charMapJa, eventMap, eventMapJa };
-    const files = fs.readdirSync(dir).filter((f) => /-table-(sc|tw)-.*\.bundle$/i.test(f));
-    if (!files.length) return { charMap, charMapJa, eventMap, eventMapJa };
-    const raw = fs.readFileSync(path.join(dir, files[0]), 'utf8');
+    const file = newestTable(dataDir);
+    if (!file) return { charMap, charMapJa, eventMap, eventMapJa };
+    const raw = fs.readFileSync(file, 'utf8');
 
     // 1. Extract 4-digit base character name (both ZH and JA)
     const baseNames = new Map();
@@ -260,11 +260,9 @@ function extractStaminaBag(buf, depth = 0, out = new Map()) {
 function loadStageCostsFromTable(dataDir) {
   const map = new Map(); // stageId -> { stamina, isBoss, tier, num }
   try {
-    const dir = path.join(dataDir, 'patched-bundles');
-    if (!fs.existsSync(dir)) return map;
-    const files = fs.readdirSync(dir).filter((f) => /-table-(sc|tw)-.*\.bundle$/i.test(f));
-    if (!files.length) return map;
-    const buf = fs.readFileSync(path.join(dir, files[0]));
+    const file = newestTable(dataDir);
+    if (!file) return map;
+    const buf = fs.readFileSync(file);
     const readU16Str = (pos) => {
       if (pos + 2 > buf.length) return ['', buf.length];
       const len = buf.readUInt16BE(pos);
@@ -309,11 +307,13 @@ class GrowthTracker {
     this.filePath = path.join(dataDir, 'growth-stats.json');
     this.onUpdate = onUpdate || (() => {});
 
+    this.training = new TrainingPlanner({ dataDir });
     this.charSnapshots = new Map(); // charId -> { id, hp, attrs, skillSum }
     this.staminaBag = new Map();    // itemId (2411xxxx / 2412xxxx) -> count
     this.staminaBagKnown = false;
     this.currentStamina = null;
     this.stageMeta = loadStageCostsFromTable(dataDir);
+    this.namesFile = newestTable(dataDir);
     const loadedNames = loadGameNamesFromTable(dataDir);
     this.charNames = loadedNames.charMap;
     this.charNamesJa = loadedNames.charMapJa;
@@ -378,11 +378,41 @@ class GrowthTracker {
       this.charNames = loaded.charMap;
       this.eventNames = loaded.eventMap;
     }
+    const stage = this.sourceCatalog?.stages[stageId];
+    if (stage?.main) return '主线 ' + ['', 'Easy', 'Normal', 'Hard'][stage.tier] + ' ' + stage.main;
+    if (stage?.resource) return ['', '经验', '金币', '装备进化素材'][stage.resource] + '关卡 ' + stage.num;
     return stageId && stageId !== 'unknown' ? formatStageName(stageId, this.eventNames) : (fallbackName || '未知关卡');
   }
 
   setCurrentStage(stageId) {
     if (stageId) this.currentStageId = String(stageId);
+  }
+
+  _trainingSnapshot() {
+    try {
+      const data = this.training.snapshot();
+      if (!data.ready) return data;
+      const file = newestTable(this.dataDir);
+      if (file && this.sourceFile !== file) {
+        this.sourceCatalog = parseSources(fs.readFileSync(file));
+        if (this.namesFile !== file) {
+          const names = loadGameNamesFromTable(this.dataDir);
+          this.charNames = names.charMap;
+          this.charNamesJa = names.charMapJa;
+          this.eventNames = names.eventMap;
+          this.eventNamesJa = names.eventMapJa;
+          this.namesFile = file;
+        }
+        this.sourceFile = file;
+      }
+      return {
+        ...data,
+        sources: this.sourceCatalog ? availableSources(this.sourceCatalog) : {},
+        characters: data.characters.map(c => ({ ...c, name: this.charNames.get(c.id), ja: this.charNamesJa.get(c.id) }))
+      };
+    } catch (_) {
+      return { ready: false, error: true };
+    }
   }
 
   onProtoPacket(msgId, base64Body) {
@@ -393,6 +423,16 @@ class GrowthTracker {
     } catch (_) {
       return;
     }
+
+    // Coalesce inventory and character deltas, without delaying the existing stamina feed.
+    try {
+      if (this.training.onPacket(msgId, buf) && !this.trainingTimer) {
+        this.trainingTimer = setTimeout(() => {
+          this.trainingTimer = null;
+          this._notify();
+        }, 150);
+      }
+    } catch (_) { /* A malformed optional packet must not interrupt battle tracking. */ }
 
     if (process.env.KURISUTE_SNIFF === '1' && (msgId === 101 || msgId === 3035 || msgId === 3055)) {
       try {
@@ -409,7 +449,7 @@ class GrowthTracker {
       this.charSnapshots.clear();
     }
     if (msgId === 3039 || msgId === 3053) {
-      const m = buf.toString('latin1').match(/(51|52|53|88|96)\d{5}/);
+      const m = buf.toString('latin1').match(/(51|52|53|81|82|83|87|88|96)\d{5}/);
       if (m) this.currentStageId = m[0];
       return;
     }
@@ -664,6 +704,7 @@ class GrowthTracker {
 
   getDashboardData(filter = {}) {
     return {
+      training: this._trainingSnapshot(),
       session: this.getSessionSummary(),
       stats: this.queryStats(filter),
       staminaInventory: this.getStaminaInventory()
