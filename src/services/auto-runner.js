@@ -261,7 +261,6 @@ class AutoRunner {
     // v2.0.0 main only forwards binary packets to the trackers.
     this.lastPacketSource = new Map();
     this.battleEntries = 0;
-    require('./tower-helper').bindBattleRunner(this);
     this.showToast = showToast || (() => {});
     this.onStateChange = onStateChange || (() => {});
     this.growthTracker = growthTracker || null;

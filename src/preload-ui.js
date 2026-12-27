@@ -4,6 +4,11 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('launcherAPI', {
   getInitialState: () => ipcRenderer.invoke('app:getInitialState'),
+  getAccounts: () => ipcRenderer.invoke('accounts:list'),
+  createAccount: (name) => ipcRenderer.invoke('accounts:create', name),
+  renameAccount: (id, name) => ipcRenderer.invoke('accounts:rename', id, name),
+  switchAccount: (id) => ipcRenderer.invoke('accounts:switch', id),
+  removeAccount: (id) => ipcRenderer.invoke('accounts:remove', id),
   setAppLanguage: (lang) => ipcRenderer.invoke('app:setLanguage', lang),
   openLanguageMenu: (anchor) => ipcRenderer.invoke('ui:openLanguageMenu', anchor),
   setZhStyle: (style) => ipcRenderer.invoke('app:setZhStyle', style),
@@ -62,7 +67,7 @@ contextBridge.exposeInMainWorld('launcherAPI', {
 
   // Push events from main process
   onStateEvent: (channel, cb) => {
-    const allowed = ['status:proxy', 'status:cache', 'status:perf', 'status:translate', 'status:updater', 'status:ui', 'status:auto', 'status:growth', 'status:gacha'];
+    const allowed = ['status:proxy', 'status:cache', 'status:perf', 'status:translate', 'status:updater', 'status:ui', 'status:auto', 'status:growth', 'status:gacha', 'status:accounts'];
     if (!allowed.includes(channel)) return () => {};
     const listener = (_e, data) => cb(data);
     ipcRenderer.on(channel, listener);

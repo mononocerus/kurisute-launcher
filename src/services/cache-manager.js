@@ -138,8 +138,13 @@ class CacheManager {
     }, 1000);
   }
 
+  dispose() {
+    clearInterval(this._speedTimer);
+    this._speedTimer = null;
+  }
+
   getCacheDirs() {
-    const partDir = path.join(this.userDataPath, 'Partitions', 'game');
+    const partDir = this.gameSession?.storagePath || path.join(this.userDataPath, 'Partitions', 'game');
     return {
       partitionDir: partDir,
       httpCacheDir: path.join(partDir, 'Cache'),

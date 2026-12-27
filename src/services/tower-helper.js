@@ -267,10 +267,6 @@ function loadTableMetadata(dataDir) {
   return { charsMeta, bossFloors };
 }
 
-// The hot-updateable services share the single game view owned by the launcher.
-let battleRunner;
-function bindBattleRunner(runner) { battleRunner = runner; }
-
 function starBits(fields, depth = 0) {
   for (const { buf } of fields) {
     if (!buf) continue;
@@ -324,6 +320,7 @@ class TowerHelper {
       this.ownedChars.clear();
       this.floorStars.clear();
       this.binaryProgress = false;
+      const battleRunner = this.battleRunner;
       if (battleRunner) {
         battleRunner.towerClearedCount = battleRunner.activityProgress = null;
         battleRunner.currentStageId = '';
@@ -331,7 +328,7 @@ class TowerHelper {
       }
     }
     if ([97, 2202, 3075, 3090, 3031, 3033, 3035, 3039, 3051, 3053, 3055].includes(msgId)) {
-      battleRunner?.onApiResponse(buf.toString('latin1'), msgId);
+      this.battleRunner?.onApiResponse(buf.toString('latin1'), msgId);
     }
     if (msgId === 3075 || msgId === 3090) {
       const rows = towerRows(buf);
@@ -363,7 +360,7 @@ class TowerHelper {
   async refreshOverlay() {
     if (!this.overlayLang) return;
     try {
-      const frame = battleRunner?.getGameView()?.webContents?.mainFrame;
+      const frame = this.battleRunner?.getGameView()?.webContents?.mainFrame;
       if (!frame) return;
       const data = this.getOverlayPayload(this.overlayLang);
       await frame.executeJavaScript("document.getElementById('__crystal-tower-helper')?.updateProgress?.(" +
@@ -621,4 +618,4 @@ function buildTowerOverlayScript(payload, lang = 'zh') {
 `;
 }
 
-module.exports = { bindBattleRunner, TowerHelper, buildTowerOverlayScript, loadTableMetadata };
+module.exports = { TowerHelper, buildTowerOverlayScript, loadTableMetadata };

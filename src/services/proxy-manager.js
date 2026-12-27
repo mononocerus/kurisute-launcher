@@ -11,6 +11,10 @@ const { parseSubscriptionContent } = require('./subscription-parser');
 
 const GAME_BYPASS_RULES = 'd1yl2keu90rg3.cloudfront.net,games.mofushippo.com,*.mofushippo.com,localhost,127.0.0.1,<local>';
 
+// A port is free between probing and spawn. Serialize only proxy startup so
+// another account cannot race to bind the same mixed/controller endpoints.
+let startupQueue = Promise.resolve();
+
 function findFreePort(startPort) {
   return new Promise((resolve, reject) => {
     const srv = net.createServer();
@@ -297,7 +301,16 @@ class ProxyManager {
     throw new Error(finalMsg);
   }
 
-  async startMihomo() {
+  startMihomo() {
+    if (this.starting) return this.starting;
+    const opening = startupQueue.then(() => this._startMihomo());
+    startupQueue = opening.catch(() => {});
+    this.starting = opening.finally(() => { this.starting = null; });
+    return this.starting;
+  }
+
+  async _startMihomo() {
+    if (this.terminated) throw new Error('账号窗口已关闭');
     const cfg = this.configStore.get().proxy;
     if (!fs.existsSync(this.mihomoExePath)) {
       throw new Error(`未找到内置代理核心：${this.mihomoExePath}`);
@@ -312,6 +325,7 @@ class ProxyManager {
     this.mixedPort = await findFreePort(17890);
     this.controllerPort = await findFreePort(19090);
 
+    if (this.terminated) throw new Error('账号窗口已关闭');
     const proxyNames = cfg.rawProxies.map(p => p.name);
     const initialNode = proxyNames.includes(cfg.selectedNode) ? cfg.selectedNode : proxyNames[0];
 
@@ -358,7 +372,9 @@ class ProxyManager {
       const s = d.toString().trim();
       if (s) this._log(`mihomo-err: ${s.slice(0, 180)}`);
     });
-    this.mihomoProc.on('exit', (code) => {
+    const child = this.mihomoProc;
+    child.on('exit', code => {
+      if (this.mihomoProc !== child) return;
       this.mihomoRunning = false;
       this.mihomoProc = null;
       if (code !== null && code !== 0) {
@@ -381,7 +397,7 @@ class ProxyManager {
       }
     }
 
-    if (!ready) {
+    if (!ready || this.terminated || this.mihomoProc !== child) {
       await this.stopMihomo();
       throw new Error('内置代理核心启动超时，请检查订阅节点配置');
     }
@@ -505,6 +521,7 @@ class ProxyManager {
         proxyBypassRules: cfg.bypassGameDomainDuringLogin ? GAME_BYPASS_RULES : 'localhost,127.0.0.1,<local>'
       };
 
+      if (this.terminated) return;
       await this.gameSession.setProxy(proxyConfig);
       this.proxyActive = true;
       this.phase = reason === '手动开启代理' ? 'manual-proxy' : 'login-proxy';
@@ -544,6 +561,17 @@ class ProxyManager {
     const cfg = this.configStore.get().proxy;
     if (cfg.mode !== 'direct' && !this.proxyActive) {
       await this.enableLoginProxy('检测到 DMM 登录/鉴权页面');
+    }
+  }
+
+  terminate() {
+    this.terminated = true;
+    clearInterval(this.trafficTimer);
+    this._flushTrafficToStore();
+    if (this.mihomoProc) {
+      try { this.mihomoProc.kill(); } catch {}
+      this.mihomoProc = null;
+      this.mihomoRunning = false;
     }
   }
 

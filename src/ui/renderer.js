@@ -1,6 +1,7 @@
 'use strict';
 
 const api = window.launcherAPI;
+const loadAccounts = accountPanel(api);
 
 let appState = null;
 let curMode = 'zh'; // 'zh' | 'orig' | 'en'
@@ -53,6 +54,7 @@ function renderDownloadSpeed() {
 }
 
 function applyStaticI18n() {
+  loadAccounts(curLang);
   const dict = T();
   document.title = dict.appTitle;
   $('lbl-brand').textContent = dict.brand;

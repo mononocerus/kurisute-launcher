@@ -1,0 +1,80 @@
+'use strict';
+
+// Run with node_modules/.bin/electron.cmd scripts/test-account-windows.js.
+// All state lives under a fresh temporary portable root. No real login or network.
+const { app, BrowserWindow, dialog } = require('electron');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const os = require('node:os');
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kurisute-window-test-'));
+process.env.PORTABLE_EXECUTABLE_DIR = root;
+process.env.KURISUTE_SNIFF = '0';
+app.setPath('userData', root);
+const { LocalizationPatcher } = require('../src/services/localization-patcher');
+const { UpdaterService } = require('../src/services/updater');
+LocalizationPatcher.prototype.refreshManifest = async () => {};
+LocalizationPatcher.prototype.ensureLiveLanguageIndex = async () => {};
+UpdaterService.prototype.checkForUpdates = async () => {};
+app.on('web-contents-created', (_, wc) => {
+  const load = wc.loadURL.bind(wc);
+  wc.loadURL = (url, ...args) => load(/^https?:/.test(url) ? 'about:blank' : url, ...args);
+});
+app.on('browser-window-created', (_, w) => w.hide());
+dialog.showErrorBox = (_, message) => { console.error(message); app.exit(1); };
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+const invoke = (win, expr) => win.webContents.executeJavaScript('window.launcherAPI.' + expr);
+const windows = () => BrowserWindow.getAllWindows();
+const view = win => win.contentView.children[0].webContents;
+require('../src/main');
+app.whenReady().then(async () => {
+  for (let i = 0; i < 100 && !windows().length; i++) await wait(50);
+  const first = windows()[0];
+  await wait(500);
+  const original = await invoke(first, 'getAccounts()');
+  assert.equal(original.activeId, 'game');
+  await invoke(first, 'updateAutoConfig({ repeat: {maxWins: 39} })');
+  const initial = view(first);
+  await initial.session.cookies.set({url:'https://test.invalid/', name:'session', value:'alpha'});
+  assert.ok((await invoke(first, 'createAccount("Account B")')).ok);
+  const second = windows().find(w => w !== first);
+  assert.ok(second);
+  const active = await invoke(second, 'getAccounts()');
+  assert.notEqual(active.activeId, original.activeId);
+  assert.equal(active.accounts.filter(a => a.running).length, 2);
+  assert.equal((await invoke(first, 'getAccounts()')).activeId, original.activeId);
+  assert.equal(view(first), initial);
+  assert.notEqual(view(second).session, initial.session);
+  async function context(wc) {
+    if (!wc.debugger.isAttached()) wc.debugger.attach('1.3');
+    const { targetInfo } = await wc.debugger.sendCommand('Target.getTargetInfo');
+    assert.ok(targetInfo.browserContextId);
+    return targetInfo.browserContextId;
+  }
+  assert.notEqual(await context(initial), await context(view(second)));
+  assert.equal((await view(second).session.cookies.get({name:'session'})).length, 0);
+  await view(second).session.cookies.set({url:'https://test.invalid/', name:'session', value:'beta'});
+  assert.equal((await initial.session.cookies.get({name:'session'}))[0].value, 'alpha');
+  await invoke(second, 'updateAutoConfig({ repeat: {maxWins: 7} })');
+  assert.equal((await invoke(first, 'getInitialState()')).config.auto.repeat.maxWins, 39);
+  const arg = JSON.stringify(active.activeId);
+  assert.ok(!(await invoke(first, 'removeAccount(' + arg + ')')).ok);
+  assert.ok((await invoke(first, 'switchAccount(' + arg + ')')).ok);
+  assert.equal(windows().length, 2);
+  const oldGame = view(second);
+  second.destroy();
+  await wait(400);
+  assert.ok(oldGame.isDestroyed());
+  assert.equal(windows().length, 1);
+  assert.ok((await invoke(first, 'switchAccount(' + arg + ')')).ok);
+  const reopened = windows().find(w => w !== first);
+  assert.equal((await view(reopened).session.cookies.get({name:'session'}))[0].value, 'beta');
+  assert.equal((await invoke(reopened, 'getInitialState()')).config.auto.repeat.maxWins, 7);
+  first.destroy();
+  await wait(400);
+  assert.equal(windows().length, 1);
+  assert.ok((await invoke(reopened, 'removeAccount("game")')).ok);
+  console.log('Concurrent window, IPC, account settings and cookie isolation checks passed.');
+  app.exit(0);
+}).catch(error => { console.error(error); app.exit(1); });
+setTimeout(() => app.exit(2), 30000).unref();

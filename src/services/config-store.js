@@ -128,6 +128,20 @@ class ConfigStore {
     return this.data;
   }
 
+  // Keep runtime choices local to the open window. Persist only changed keys
+  // through one shared writer so two windows cannot overwrite unrelated changes.
+  forWindow() {
+    let local = this.get();
+    return {
+      get: () => ({ ...local, proxy: { ...local.proxy, trafficStats: this.data.proxy.trafficStats } }),
+      update: patch => {
+        local = normalizeFps(deepMerge(local, patch));
+        this.update(patch);
+        return local;
+      }
+    };
+  }
+
   update(patch) {
     this.data = normalizeFps(deepMerge(this.data, patch));
     this.save();

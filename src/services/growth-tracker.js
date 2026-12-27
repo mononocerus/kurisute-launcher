@@ -302,9 +302,9 @@ function loadStageCostsFromTable(dataDir) {
 }
 
 class GrowthTracker {
-  constructor({ dataDir, onUpdate }) {
+  constructor({ dataDir, profileDir = dataDir, onUpdate }) {
     this.dataDir = dataDir;
-    this.filePath = path.join(dataDir, 'growth-stats.json');
+    this.filePath = path.join(profileDir, 'growth-stats.json');
     this.onUpdate = onUpdate || (() => {});
 
     this.unclaimed = new Set();

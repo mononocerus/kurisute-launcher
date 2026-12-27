@@ -13,6 +13,7 @@ const PATCH_FILES = [
   'ui/i18n.js',
   'ui/renderer.js',
   'ui/training.js',
+  'ui/accounts.js',
   'services/training-planner.js',
   'services/training-sources.js',
   'services/game-scripts.js',
@@ -46,7 +47,7 @@ const outFile = path.join(outDir, 'hot-patch.json');
 
 const payload = {
   version: pkg.version,
-  minCoreVersion: '2.0.0',
+  minCoreVersion: '2.2.0',
   generatedAt: new Date().toISOString(),
   files: filesMap
 };

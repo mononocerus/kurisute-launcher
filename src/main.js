@@ -6,7 +6,6 @@ const {
   WebContentsView,
   session,
   protocol,
-  ipcMain,
   Menu,
   shell,
   globalShortcut,
@@ -14,6 +13,7 @@ const {
 } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const { AccountStore } = require('./services/account-store');
 
 const {
   UpdaterService,
@@ -187,9 +187,110 @@ app.commandLine.appendSwitch('disable-site-isolation-trials');
 app.commandLine.appendSwitch('enable-gpu-rasterization');
 app.commandLine.appendSwitch('disk-cache-size', String(configuredMaxGB * 1024 * 1024 * 1024));
 
+// All launchers share the registry and common preferences. The game partition, IPC,
+// battle state and proxy processes are owned by one launcher window at a time.
+let accountStore, preferences;
+const launchers = new Map();
+let accountAction = false;
+let applyingUpdate = false;
+
+function accountList(activeId) {
+  return {
+    activeId,
+    accounts: accountStore.data.accounts.map(a => ({ ...a, running: launchers.has(a.id) }))
+  };
+}
+
+function notifyAccounts() {
+  for (const [id, launcher] of launchers) launcher.update(accountList(id));
+}
+
+async function openLauncher(accountId) {
+  accountStore.checkId(accountId);
+  const existing = launchers.get(accountId);
+  if (existing) {
+    if (existing.closing) throw new Error('该账号正在关闭，请稍后再试');
+    existing.focus();
+    return;
+  }
+  const runtime = buildLauncher(accountId);
+  launchers.set(accountId, runtime);
+  try {
+    await runtime.start();
+    notifyAccounts();
+  } catch (error) {
+    runtime.close();
+    throw error;
+  }
+}
+
+function buildLauncher(accountId) {
+const runtime = {
+  closing: false,
+  start,
+  close() {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.destroy();
+    else cleanup();
+  },
+  update(data) {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    const label = data.accounts.find(a => a.id === accountId)?.name;
+    mainWindow.setTitle('クリステの遺宝X 增强登陆器 · ' + label);
+    sendUiEvent('status:accounts', data);
+  },
+  focus() {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+    if (gameView) gameView.webContents.setAudioMuted(isMuted);
+  },
+  visible: () => mainWindow?.isVisible(),
+  hide() {
+    mainWindow?.hide();
+    if (gameView) gameView.webContents.setAudioMuted(true);
+  },
+  stopProxy() { proxyManager?.terminate(); }
+};
+
+function cleanup() {
+  if (runtime.closing) return;
+  runtime.closing = true;
+  clearTimeout(gameEnteredTimer);
+  clearTimeout(updateTimer);
+  if (autoRunner?.running) autoRunner.stop('账号窗口已关闭');
+  if (gameView && !gameView.webContents.isDestroyed()) {
+    detachGameInjections(gameView);
+    gameView.webContents.close();
+  }
+  gameView = null;
+  mainWindow = null;
+  cacheManager?.dispose();
+  if (gameSession) {
+    gameSession.protocol.unhandle(PATCH_SCHEME);
+    gameSession.webRequest.onBeforeRequest(null);
+    gameSession.webRequest.onBeforeSendHeaders(null);
+    gameSession.webRequest.onHeadersReceived(null);
+    gameSession.webRequest.onCompleted(null);
+    gameSession.setPermissionRequestHandler(null);
+    gameSession.flushStorageData();
+  }
+  proxyManager?.terminate();
+  Promise.allSettled([
+    gameSession?.cookies.flushStore(),
+    gameSession?.setProxy({ mode: 'direct' }),
+    proxyManager?.dispose()
+  ]).finally(() => {
+    launchers.delete(accountId);
+    notifyAccounts();
+  });
+}
+
+let gameSession, updateTimer;
 let mainWindow = null;
 let gameView = null;
 let configStore = null;
+let autoStore = null;
 let proxyManager = null;
 let cacheManager = null;
 let translatorService = null;
@@ -422,9 +523,12 @@ async function attachGameInjections(view) {
     const dbg = view.webContents.debugger;
     if (!dbg.isAttached()) dbg.attach('1.3');
     cdpAttached = true;
+    const { targetInfo: owner } = await dbg.sendCommand('Target.getTargetInfo');
     await dbg.sendCommand('Target.setDiscoverTargets', { discover: true });
 
-    const injectInto = async (targetId, url) => {
+    const injectInto = async (targetId, url, contextId) => {
+      // Discovery includes other accounts' pages and out-of-process frames.
+      if (targetId !== owner.targetId && (!owner.browserContextId || contextId !== owner.browserContextId)) return;
       try {
         if (url && !isGameRelatedUrl(url)) return;
         const { sessionId } = await dbg.sendCommand('Target.attachToTarget', { targetId, flatten: true });
@@ -447,7 +551,7 @@ async function attachGameInjections(view) {
     const { targetInfos } = await dbg.sendCommand('Target.getTargets');
     for (const t of targetInfos) {
       if ((t.type === 'page' || t.type === 'iframe') && isGameRelatedUrl(t.url)) {
-        injectInto(t.targetId, t.url);
+        injectInto(t.targetId, t.url, t.browserContextId);
       }
     }
 
@@ -490,7 +594,7 @@ async function attachGameInjections(view) {
       if (method === 'Target.targetCreated') {
         const t = params && params.targetInfo;
         if (t && (t.type === 'page' || t.type === 'iframe') && (!t.url || isGameRelatedUrl(t.url))) {
-          injectInto(t.targetId, t.url);
+          injectInto(t.targetId, t.url, t.browserContextId);
         }
       }
     });
@@ -523,7 +627,8 @@ function scheduleGameEnteredDisconnect() {
 
 async function createMainWindow() {
   const cfg = configStore.get();
-  const gameSession = session.fromPartition('persist:game');
+  const gamePartition = accountStore.partition(accountId);
+  gameSession = session.fromPartition(gamePartition);
   gameSession.setUserAgent(CHROME_UA);
 
   // Single combined onBeforeRequest handler:
@@ -591,19 +696,26 @@ async function createMainWindow() {
     }
   });
 
+  mainWindow.once('closed', cleanup);
+  mainWindow.on('page-title-updated', event => event.preventDefault());
+  mainWindow.webContents.on('page-title-updated', event => event.preventDefault());
+  registerIpc(mainWindow.webContents.ipc);
+  runtime.update(accountList(accountId));
   if (cfg.display.alwaysOnTop) {
     mainWindow.setAlwaysOnTop(true);
   }
 
   gameView = new WebContentsView({
     webPreferences: {
-      partition: 'persist:game',
+      partition: gamePartition,
       nodeIntegration: false,
       contextIsolation: true,
       spellcheck: false,
       backgroundThrottling: false
     }
   });
+
+  require('./services/login-help').attachLoginHelp(gameView.webContents, () => configStore.get().appLanguage);
 
   // Auto-open Proxy panel on first launch if no subscription nodes configured yet
   if (cfg.proxy.mode === 'mihomo' && (!cfg.proxy.nodes || cfg.proxy.nodes.length === 0)) {
@@ -662,7 +774,7 @@ async function createMainWindow() {
     pushPerfToGameFrames();
   });
 
-  // Allow OAuth login popups inside Electron (sharing persist:game session); open other external links in system browser
+  // OAuth popups must use the same profile as the game.
   gameView.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https:\/\/(accounts\.google\.com|accounts\.dmm\.co\.jp|accounts\.dmm\.com|appleid\.apple\.com|access\.line\.me|twitter\.com|x\.com)\//i.test(url)) {
       return {
@@ -673,7 +785,7 @@ async function createMainWindow() {
           parent: mainWindow,
           autoHideMenuBar: true,
           webPreferences: {
-            partition: 'persist:game',
+            partition: gamePartition,
             nodeIntegration: false,
             contextIsolation: true
           }
@@ -709,14 +821,14 @@ async function createMainWindow() {
       gameView.webContents.toggleDevTools();
       event.preventDefault();
     } else if (input.alt && input.key === '1' && autoRunner) {
-      const autoCfg = (configStore.get().auto && configStore.get().auto.activity) || {};
+      const autoCfg = autoStore.get().auto?.activity || {};
       autoRunner.startActivityPush({ ...autoCfg, simulateFromFirst: false }).catch(() => {});
       event.preventDefault();
     } else if (input.alt && input.key === '2' && autoRunner) {
       autoRunner.startActivityPush({ simulateFromFirst: true, maxStages: 3 }).catch(() => {});
       event.preventDefault();
     } else if (input.alt && input.key === '3' && autoRunner) {
-      const repCfg = (configStore.get().auto && configStore.get().auto.repeat) || { maxWins: 10, maxConsecutiveDefeats: 3 };
+      const repCfg = autoStore.get().auto?.repeat || { maxWins: 10, maxConsecutiveDefeats: 3 };
       autoRunner.startRepeatBattle(repCfg).catch(() => {});
       event.preventDefault();
     } else if (input.alt && input.key === '0' && autoRunner) {
@@ -800,6 +912,13 @@ async function createMainWindow() {
 
   // Load UI shell first (uses hot-patched UI if available)
   await mainWindow.loadFile(resolvePatchedFile(ACTIVE_DATA_DIR, CORE_VERSION, 'ui/index.html'));
+  if (runtime.closing) return;
+  launchGame().catch(() => {
+    if (!runtime.closing) showGameToast('游戏加载失败，请刷新重试', 'error', 4000);
+  });
+}
+
+async function launchGame() {
 
   // Ensure YooAsset manifest hashes are known before Unity loads (instant if cached, ~200ms on cold boot)
   if (!localizationPatcher.hashes.scene || !localizationPatcher.hashes.table || !localizationPatcher.hashes.font) {
@@ -814,28 +933,11 @@ async function createMainWindow() {
   localizationPatcher.ensureLiveLanguageIndex().catch(() => {});
 
   // Enable login proxy (if configured) before loading DMM game URL
+  if (runtime.closing) return;
   await proxyManager.enableLoginProxy('启动登录');
+  if (runtime.closing) return;
   gameView.webContents.loadURL(GAME_URL).catch(() => {});
 
-  // Register Boss Key (Alt+Q)
-  try {
-    globalShortcut.register('Alt+Q', () => {
-      if (!mainWindow || mainWindow.isDestroyed()) return;
-      if (mainWindow.isVisible()) {
-        mainWindow.hide();
-        if (gameView) gameView.webContents.setAudioMuted(true);
-      } else {
-        mainWindow.show();
-        mainWindow.focus();
-        if (gameView) gameView.webContents.setAudioMuted(isMuted);
-      }
-    });
-  } catch (_) {}
-
-  mainWindow.on('closed', () => {
-    mainWindow = null;
-    gameView = null;
-  });
 }
 
 async function reloadWithAuthCheck() {
@@ -853,9 +955,51 @@ async function reloadWithAuthCheck() {
   }
 }
 
-function registerIpc() {
+function registerAccountIpc(ipcMain) {
+  ipcMain.handle('accounts:list', () => accountList(accountId));
+  function action(channel, handler) {
+    ipcMain.handle('accounts:' + channel, async (event, ...args) => {
+      if (event.sender !== mainWindow?.webContents || accountAction || applyingUpdate) {
+        return {ok: false, error: '账号操作正在进行，请稍后再试'};
+      }
+      accountAction = true;
+      try {
+        await handler(...args);
+        return {ok: true};
+      } catch (err) {
+        return {ok: false, error: err.code ? '账号操作失败，请检查目录权限' : err.message};
+      } finally {
+        accountAction = false;
+        notifyAccounts();
+      }
+    });
+  }
+  action('create', name => {
+    accountStore.create(name);
+    return openLauncher(accountStore.data.activeId);
+  });
+  action('switch', id => {
+    accountStore.activate(id);
+    return openLauncher(id);
+  });
+  action('rename', (id, name) => accountStore.rename(id, name));
+  action('remove', id => {
+    if (launchers.has(id)) throw new Error('请先关闭该账号窗口');
+    if (id === accountStore.data.activeId) accountStore.activate(accountId);
+    return accountStore.remove(id, async partition => {
+      const inactive = session.fromPartition(partition);
+      await inactive.clearStorageData();
+      await inactive.clearAuthCache();
+      await inactive.clearCache();
+      await inactive.cookies.flushStore();
+    });
+  });
+}
+
+function registerIpc(ipcMain) {
+  registerAccountIpc(ipcMain);
   ipcMain.handle('app:getInitialState', () => ({
-    config: configStore.get(),
+    config: { ...configStore.get(), auto: autoStore.get().auto },
     proxy: proxyManager.getStatus(),
     cache: {
       ...cacheManager.getStats(),
@@ -1150,7 +1294,18 @@ function registerIpc() {
   // GitHub updater controls
   ipcMain.handle('updater:getState', () => updaterService.getState());
   ipcMain.handle('updater:check', () => updaterService.checkForUpdates());
-  ipcMain.handle('updater:applyHot', () => updaterService.applyHotUpdate());
+  ipcMain.handle('updater:applyHot', async () => {
+    if (launchers.size !== 1 || accountAction || applyingUpdate) throw new Error('请先关闭其他账号窗口，再进行热更新');
+    applyingUpdate = true;
+    try {
+      const result = await updaterService.applyHotUpdate();
+      if (!result?.ok) applyingUpdate = false;
+      return result;
+    } catch (err) {
+      applyingUpdate = false;
+      throw err;
+    }
+  });
   ipcMain.handle('updater:openDownload', () => {
     const url = updaterService.getState().exeDownloadUrl;
     if (url) shell.openExternal(url);
@@ -1159,12 +1314,12 @@ function registerIpc() {
   // Auto mode & growth stats controls
   ipcMain.handle('auto:getState', () => (autoRunner ? autoRunner.getState() : null));
   ipcMain.handle('auto:updateConfig', (_e, patch) => {
-    const updated = configStore.update({ auto: patch });
+    const updated = autoStore.update({ auto: patch });
     return updated.auto;
   });
   ipcMain.handle('auto:start', (_e, payload) => {
     if (!autoRunner) return { ok: false };
-    const cfg = payload || configStore.get().auto || {};
+    const cfg = payload || autoStore.get().auto || {};
     if (cfg.mode === 'repeat') {
       autoRunner.startRepeatBattle(cfg.repeat || {}).catch(() => {});
     } else if (cfg.mode === 'tower') {
@@ -1227,11 +1382,13 @@ function registerIpc() {
   });
 }
 
-app.whenReady().then(async () => {
+async function start() {
   const userDataPath = app.getPath('userData');
-  configStore = new ConfigStore(userDataPath);
+  const profileDir = accountStore.profileDir(accountId);
+  configStore = preferences.forWindow();
+  autoStore = accountId === 'game' ? preferences : new ConfigStore(profileDir);
   proxyManager = new ProxyManager({
-    userDataPath,
+    userDataPath: profileDir,
     mihomoExePath: getMihomoExePath(),
     configStore,
     onStatusChange: (status) => sendUiEvent('status:proxy', status)
@@ -1257,6 +1414,7 @@ app.whenReady().then(async () => {
   });
   growthTracker = new GrowthTracker({
     dataDir: ACTIVE_DATA_DIR,
+    profileDir,
     onUpdate: (data) => sendUiEvent('status:growth', data)
   });
   towerHelper = new TowerHelper({
@@ -1275,18 +1433,41 @@ app.whenReady().then(async () => {
     growthTracker
   });
 
-  registerIpc();
+  towerHelper.battleRunner = autoRunner;
   await createMainWindow();
-
-  // Silent background check for GitHub updates shortly after startup
-  setTimeout(() => {
+  if (!runtime.closing) updateTimer = setTimeout(() => {
     updaterService.checkForUpdates().catch(() => {});
   }, 5000);
-});
+}
 
-app.on('before-quit', async () => {
+return runtime;
+}
+
+// Prevent a second copy of the app from racing the registry or Chromium files.
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    const current = launchers.get(accountStore?.data.activeId) || launchers.values().next().value;
+    current?.focus();
+  });
+  app.whenReady().then(async () => {
+    preferences = new ConfigStore(ACTIVE_DATA_DIR);
+    accountStore = new AccountStore(ACTIVE_DATA_DIR);
+    globalShortcut.register('Alt+Q', () => {
+      const hide = [...launchers.values()].some(runtime => runtime.visible());
+      for (const runtime of launchers.values()) hide ? runtime.hide() : runtime.focus();
+    });
+    await openLauncher(accountStore.data.activeId);
+  }).catch(error => {
+    dialog.showErrorBox('启动失败', error.message);
+    app.quit();
+  });
+}
+
+app.on('before-quit', () => {
   globalShortcut.unregisterAll();
-  if (proxyManager) await proxyManager.dispose();
+  for (const runtime of launchers.values()) runtime.stopProxy();
 });
 
 app.on('window-all-closed', () => {

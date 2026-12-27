@@ -861,3 +861,12 @@ input:focus, select:focus {
 .training-ok { color: #6ee7b7; }
 .training-material p { line-height: 1.5; margin: 7px 0 0; border-top: 1px solid #303b51; padding-top: 7px; color: #cbd5e1; font-size: 11px; }
 .training-material p.training-drop { color: #a5ceff; }
+
+.profile-list { max-height: 164px; overflow: auto; }
+.profile-row { display: flex; align-items: center; gap: 7px; padding: 7px 0; border-bottom: 1px solid #293142; }
+.profile-row button { padding: 5px 7px; font-size: 11px; }
+.profile-alias { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.profile-target { display: block; margin-top: 9px; overflow-wrap: anywhere; }
+.profile-help { margin-top: 10px; color: #9ac4ff; font-size: 11px; }
+.profile-help summary { cursor: pointer; }
+.profile-editor:empty { display:none; }
