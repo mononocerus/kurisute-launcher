@@ -56,7 +56,7 @@ function parseSources(buf) {
     if (event) {
       if (!events[a[1]] || (kind === '96' ? a[6] !== id : !/^\d{7}$/.test(a[14]))) continue;
       const story = kind === '96';
-      stage = { event: a[1], story, tier: +a[7], num: story ? Number(a[3].slice(-2)) + 1 : +a[8], cost: +a[5] };
+      stage = { prerequisite: a[3], event: a[1], story, tier: +a[7], num: story ? Number(a[3].slice(-2)) + 1 : +a[8], cost: +a[5] };
       reward = 21;
     } else if (tower) {
       if (a[9] !== id) continue;
@@ -68,14 +68,14 @@ function parseSources(buf) {
       reward = 14;
     } else {
       if (a[15] !== id || !/^\d+-\d+$/.test(a[9])) continue;
-      stage = { main: a[9], tier: +a[6], cost: +a[3] };
+      stage = { prerequisite: a[1], main: a[9], tier: +a[6], cost: +a[3] };
       reward = 22;
     }
     if (stages[id]) continue;
     stages[id] = stage;
     const qty = a[reward + 1].split(',');
     a[reward].split(',').forEach((item, i) => {
-      if (+qty[i] > 0) add(item, { type: 'first', stage, qty: +qty[i] });
+      if (+qty[i] > 0) add(item, { type: 'first', id, stage, qty: +qty[i] });
     });
     if (stage.cost > 0) stage.dropId = event ? a[14] : id;
   }
@@ -109,10 +109,11 @@ function parseSources(buf) {
   return { events, stages, materials };
 }
 
-function availableSources(catalog, now = Date.now()) {
+function availableSources(catalog, now = Date.now(), unclaimed = new Set()) {
   const out = {};
   for (const [id, item] of Object.entries(catalog.materials)) {
     const rows = item.rows.filter(r => {
+      if (r.type === 'first' && !unclaimed.has(r.id)) return false;
       if (!r.stage.event) return true;
       const period = r.type === 'shop' ? r : catalog.events[r.stage.event];
       return period.start <= now && now < period.end;

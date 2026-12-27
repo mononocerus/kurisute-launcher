@@ -220,7 +220,16 @@ function buildPerfOptimizerSource(perfCfg) {
         if (!patch || typeof patch !== 'object') return;
         if (patch.fgFps !== undefined) state.fgFps = Number(patch.fgFps) || 0;
         if (patch.bgFps !== undefined) state.bgFps = Number(patch.bgFps) || 15;
-        if (patch.isBackground !== undefined) state.isBackground = !!patch.isBackground;
+        if (patch.isBackground !== undefined && state.isBackground !== !!patch.isBackground) {
+          state.isBackground = !!patch.isBackground;
+          if (state.isBackground) {
+            lastNative = performance.now();
+            pumpTimer = setInterval(pump, 16);
+          } else {
+            clearInterval(pumpTimer);
+            fallback = false;
+          }
+        }
         if (patch.ecoManual !== undefined) state.ecoManual = !!patch.ecoManual;
       };
 
@@ -238,11 +247,40 @@ function buildPerfOptimizerSource(perfCfg) {
         return state.fgFps || 0;
       }
 
+      // A minimized native window can stop compositor callbacks even with throttling off.
+      // Keep native RAF in charge until a full background frame interval is missed.
+      let pumpTimer, fallback = false, lastNative = performance.now();
+      function pump() {
+        if (!state.isBackground) { fallback = false; return; }
+        if (!pending.size) return;
+        const now = performance.now();
+        const interval = 1000 / currentTargetFps();
+        if (now - lastNative < Math.max(150, interval * 2)) return;
+        if (now - lastFrameTime < interval - 1) return;
+        fallback = true;
+        for (const entry of Array.from(pending.values())) {
+          if (entry.canceled) continue;
+          origCancelRAF(entry.nativeId);
+          try { entry.step(now); } catch (err) { console.error(err); }
+        }
+      }
+
       window.requestAnimationFrame = function (cb) {
         if (typeof cb !== 'function') return origRAF(cb);
         const myId = seqId++;
         const entry = { canceled: false, nativeId: 0 };
         pending.set(myId, entry);
+        entry.step = step;
+        function nativeStep(ts) {
+          if (!pending.has(myId)) return;
+          lastNative = performance.now();
+          if (fallback && ts <= lastFrameTime) {
+            entry.nativeId = origRAF(nativeStep);
+            return;
+          }
+          fallback = false;
+          step(ts);
+        }
 
         function step(ts) {
           if (entry.canceled) return;
@@ -251,7 +289,7 @@ function buildPerfOptimizerSource(perfCfg) {
             const tol = cap >= 90 ? 0.6 : 1.8;
             const minInterval = (1000 / cap) - tol;
             if (lastFrameTime > 0 && ts !== lastFrameTime && (ts - lastFrameTime) < minInterval) {
-              entry.nativeId = origRAF(step);
+              entry.nativeId = origRAF(nativeStep);
               return;
             }
           }
@@ -278,7 +316,7 @@ function buildPerfOptimizerSource(perfCfg) {
           }
         }
 
-        entry.nativeId = origRAF(step);
+        entry.nativeId = origRAF(nativeStep);
         return myId;
       };
 

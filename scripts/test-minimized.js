@@ -1,0 +1,26 @@
+'use strict';
+const { app, BrowserWindow } = require('electron');
+const { buildCombinedInjectSource } = require('../src/services/game-scripts');
+const wait = ms => new Promise(r => setTimeout(r, ms));
+app.whenReady().then(async () => {
+  const w = new BrowserWindow({ width:320, height:180, show:false, webPreferences:{backgroundThrottling:false,partition:'min-test'} });
+  const run = js => w.webContents.executeJavaScript(js);
+  await w.loadURL('data:text/html,<title>Offline frame test</title><canvas></canvas>');
+  w.showInactive();
+  const src = buildCombinedInjectSource({borderlessEnabled:false,performance:{fgFps:60,bgFps:15}});
+  await run("new Function('location',"+JSON.stringify(src)+")({hostname:'games.mofushippo.com'}); window.n=0; function loop(){n++;requestAnimationFrame(loop)}loop();");
+  await wait(300);
+  w.minimize();
+  await run('window.__crystalUpdatePerf({isBackground:true})');
+  await wait(300);
+  const start = await run('n');
+  await wait(3000);
+  const frames = await run('n') - start;
+  console.log({minimized:w.isMinimized(),frames});
+  if (!w.isMinimized() || frames < 24 || frames > 54) throw Error('background frame test failed');
+  w.restore();
+  await run('window.__crystalUpdatePerf({isBackground:false})');
+  await wait(500);
+  if (await run('n') <= start + frames) throw Error('restore failed');
+  app.exit(0);
+}).catch(err=>{console.error(err);app.exit(1);});

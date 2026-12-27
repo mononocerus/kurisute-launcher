@@ -307,6 +307,7 @@ class GrowthTracker {
     this.filePath = path.join(dataDir, 'growth-stats.json');
     this.onUpdate = onUpdate || (() => {});
 
+    this.unclaimed = new Set();
     this.training = new TrainingPlanner({ dataDir });
     this.charSnapshots = new Map(); // charId -> { id, hp, attrs, skillSum }
     this.staminaBag = new Map();    // itemId (2411xxxx / 2412xxxx) -> count
@@ -407,12 +408,76 @@ class GrowthTracker {
       }
       return {
         ...data,
-        sources: this.sourceCatalog ? availableSources(this.sourceCatalog) : {},
+        sources: this.sourceCatalog ? availableSources(this.sourceCatalog, Date.now(), this.unclaimed) : {},
         characters: data.characters.map(c => ({ ...c, name: this.charNames.get(c.id), ja: this.charNamesJa.get(c.id) }))
       };
     } catch (_) {
       return { ready: false, error: true };
     }
+  }
+
+  _syncFirstClears(msgId, buf) {
+    if (msgId === 101) {
+      this.unclaimed.clear();
+      this.firstCleared = new Set();
+      const login = decodeProtoFields(buf).find(f => f.fn === 101 && f.buf);
+      if (!login) return true;
+      const file = newestTable(this.dataDir);
+      if (file && this.sourceFile !== file) this.sourceCatalog = parseSources(fs.readFileSync(file));
+      const floors = new Set();
+      for (const field of decodeProtoFields(login.buf)) {
+        if (![55, 61, 62].includes(field.fn) || !field.buf) continue;
+        const row = decodeProtoFields(field.buf);
+        const id = row.find(f => f.fn === 1 && f.buf)?.buf.toString();
+        if (!id || !/^\d{7}$/.test(id)) continue;
+        if (field.fn === 62) {
+          if (/^88001[0-4]\d$/.test(id) && row.some(f => f.fn === 3 && f.val === 1)) floors.add(+id);
+        } else if (row.some(f => f.fn === 2 && f.val === 1)) this.firstCleared.add(id);
+      }
+      for (const [id, stage] of Object.entries(this.sourceCatalog?.stages || {})) {
+        if (!this.firstCleared.has(id) && this.firstCleared.has(stage.prerequisite)) this.unclaimed.add(id);
+      }
+      if (floors.size && floors.size < 50 && Math.max(...floors) === 8800099 + floors.size) {
+        this.unclaimed.add(String(8800100 + floors.size));
+      }
+      return true;
+    }
+    const activity = msgId === 2202 || msgId === 97;
+    const tower = msgId === 3075 || msgId === 3090;
+    const settlement = msgId === 3035 || msgId === 3055;
+    if (!activity && !tower && !settlement) return false;
+    const before = [...this.unclaimed].join();
+    const text = buf.toString('latin1');
+    if (activity) {
+      const touched = new Set();
+      // Only explicit progress rows qualify. Missing rows are unknown.
+      const done = new Set();
+      for (const m of text.matchAll(/\x1a([\x09\x0b])\n\x07((?:5[123]|96)\d{5})/g)) {
+        const event = m[2].slice(2, 5);
+        if (!touched.has(event)) {
+          touched.add(event);
+          for (const id of this.unclaimed) if (/^(5[123]|96)/.test(id) && id.slice(2, 5) === event) this.unclaimed.delete(id);
+        }
+        if (m[1] === '\x09' && !this.firstCleared?.has(m[2])) this.unclaimed.add(m[2]);
+        else done.add(m[2]);
+      }
+      for (const id of done) { this.firstCleared?.add(id); this.unclaimed.delete(id); }
+    } else if (tower) {
+      for (const id of this.unclaimed) if (id.startsWith('88')) this.unclaimed.delete(id);
+      // Tower progress contains completed floors. Only recommend the next accessible floor.
+      const floors = new Set([...text.matchAll(/\n\x07(88001[0-4]\d)/g)].map(m => +m[1]));
+      if (floors.size && Math.max(...floors) === 8800099 + floors.size && floors.size < 50) {
+        this.unclaimed.add(String(8800100 + floors.size));
+      }
+    } else {
+      // A result may precede the next progress refresh. Never offer that reward again.
+      this.unclaimed.delete(this.currentStageId);
+      for (const id of this.unclaimed) if (text.includes(id)) this.unclaimed.delete(id);
+      if (!this.currentStageId || msgId === 3055) {
+        for (const id of this.unclaimed) if (id.startsWith('88') === (msgId === 3055)) this.unclaimed.delete(id);
+      }
+    }
+    return before !== [...this.unclaimed].join();
   }
 
   onProtoPacket(msgId, base64Body) {
@@ -426,7 +491,8 @@ class GrowthTracker {
 
     // Coalesce inventory and character deltas, without delaying the existing stamina feed.
     try {
-      if (this.training.onPacket(msgId, buf) && !this.trainingTimer) {
+      const progressChanged = this._syncFirstClears(msgId, buf);
+      if ((this.training.onPacket(msgId, buf) || progressChanged) && !this.trainingTimer) {
         this.trainingTimer = setTimeout(() => {
           this.trainingTimer = null;
           this._notify();

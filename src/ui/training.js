@@ -103,7 +103,7 @@ function createTrainingPanel(notify) {
     else if (s.resource) stage = tr('金币关卡', 'ゴールド', 'Gold') + ' ' + s.num;
     else if (s.story) stage += ' · Easy 1-' + s.num + tr(' 后剧情', ' 後の物語', ' story');
     else stage += ' · ' + tier + ' ' + s.tier + '-' + s.num;
-    if (row.type === 'first') return tr('首通', '初回', 'First clear') + ' · ' + stage + ' × ' + row.qty;
+    if (row.type === 'first') return stage + tr(' · 首通仅限 1 次，获得 ', ' · 初回のみ、獲得数 ', ' · First clear only, grants ') + row.qty + tr(' 个', '個', ' items');
     return stage + ' · ' + s.cost + tr(' 体力', ' スタミナ', ' stamina');
   }
 
@@ -149,7 +149,7 @@ function createTrainingPanel(notify) {
     if (!total.complete) hint(tr('同步不完整，仅统计已确认的需求。', '確認済みの必要数のみ表示。', 'Incomplete data. Only confirmed requirements are shown.'));
     team.forEach(card);
     if (total.items.length) {
-      hint(tr('按每点体力预期掉落排序。首通和兑换请核对领取状态与限购。', 'スタミナ効率順。初回報酬と交換上限はゲーム内で確認。', 'Ranked by yield per stamina. Check first clears and shop limits in game.'));
+      hint(tr('按每点体力预期掉落排序。登录同步首通进度，兑换请核对限购。', 'スタミナ効率順。初回報酬と交換上限はゲーム内で確認。', 'Ranked by yield per stamina. Check first clears and shop limits in game.'));
       total.items.forEach(material);
       for (const el of list.querySelectorAll('details')) el.open = opened.has(el.dataset.item);
     }
