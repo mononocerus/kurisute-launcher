@@ -680,6 +680,7 @@ async function init() {
   renderProxyModeSections(activeMode);
 
   $('chk-auto-disconnect').checked = !!proxyCfg.autoDisconnectInGame;
+  $('auto-disconnect-warning').hidden = !proxyCfg.autoDisconnectInGame;
   $('chk-bypass-game').checked = !!proxyCfg.bypassGameDomainDuringLogin;
   $('input-sub-url').value = proxyCfg.subscriptionUrl || '';
 
@@ -781,6 +782,7 @@ async function init() {
     });
   });
   $('chk-auto-disconnect').addEventListener('change', (e) => {
+    $('auto-disconnect-warning').hidden = !e.target.checked;
     api.updateProxySettings({ autoDisconnectInGame: e.target.checked });
   });
   $('chk-bypass-game').addEventListener('change', (e) => {

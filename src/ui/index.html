@@ -47,9 +47,10 @@
           <label><input type="radio" name="proxyMode" value="direct" /> <span data-i18n="proxyModeDirect">直连</span></label>
         </div>
         <label class="check-row">
-          <input type="checkbox" id="chk-auto-disconnect" />
-          <span data-i18n="proxyAutoDisconnect">进入游戏本体后自动断开代理切直连（推荐）</span>
+          <input type="checkbox" id="chk-auto-disconnect" aria-describedby="auto-disconnect-warning" />
+          <span data-i18n="proxyAutoDisconnect">进入游戏后自动断开代理切换为直连</span>
         </label>
+        <div id="auto-disconnect-warning" hidden role="alert" style="color:#ffbb68;font-weight:600" data-i18n="proxyDisconnectWarning">⚠ 切换为直连可能导致游戏连接中断或战斗报错，建议关闭此选项。</div>
         <label class="check-row">
           <input type="checkbox" id="chk-bypass-game" />
           <span data-i18n="proxyBypassGame">登录阶段即分流：游戏静态资源直连，省机场流量</span>
