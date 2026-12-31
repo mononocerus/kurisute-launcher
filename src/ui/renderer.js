@@ -114,9 +114,6 @@ function renderProxyStatus(status) {
   if (status.proxyActive) {
     pill.classList.add('pill-proxy');
     txt.textContent = dict.proxyActivePrefix + (status.selectedNode || dict.proxyBuiltinNode).slice(0, 14);
-  } else if (status.phase === 'game-direct') {
-    pill.classList.add('pill-gamedirect');
-    txt.textContent = dict.proxyGameDirect;
   } else {
     pill.classList.add('pill-direct');
     txt.textContent = status.mode === 'direct' ? dict.proxyDirectMode : dict.proxyClickEnable;
@@ -242,11 +239,21 @@ function renderUpdaterState(u) {
   const btnHot = $('btn-apply-hot-update');
   const btnExe = $('btn-download-exe');
   const btnCheck = $('btn-check-update');
+  const notes = u.hasUpdate ? String(u.releaseNotes || '').trim().slice(0, 600) : '';
+  $('update-notes').hidden = !u.hasUpdate;
+  $('update-notes-body').textContent = u.hasUpdate ? notes || dict.releaseEmpty : '';
+  pill.title = '';
 
   if (badge) badge.textContent = `v${u.currentVersion || '1.1.3'}`;
   if (btnCheck) btnCheck.disabled = !!u.checking || !!u.applying;
 
   if (u.hasUpdate) {
+    const heading = `v${u.latestVersion} · ${dict.releaseTitle}`;
+    $('update-notes-title').textContent = heading;
+    pill.title = heading + '\n' + (notes || dict.releaseEmpty);
+    const releases = 'https://github.com/mononocerus/kurisute-launcher/releases';
+    const page = String(u.releasePageUrl || '');
+    $('update-notes-link').href = page.startsWith(releases + '/tag/') ? page : releases;
     pill.classList.remove('hidden');
     pill.textContent = `⬆️ v${u.latestVersion}`;
     txt.textContent = u.applying
@@ -673,15 +680,12 @@ async function init() {
   curLang = initMode === 'en' ? 'en' : (initMode === 'orig' ? 'ja' : 'zh');
   const proxyCfg = appState.config.proxy;
 
-  const activeMode = proxyCfg.mode === 'direct' ? 'direct' : 'mihomo';
+  const activeMode = proxyCfg.mode === 'mihomo' ? 'mihomo' : 'direct';
   proxyCfg.mode = activeMode;
   const modeRadio = document.querySelector(`input[name="proxyMode"][value="${activeMode}"]`);
   if (modeRadio) modeRadio.checked = true;
   renderProxyModeSections(activeMode);
 
-  $('chk-auto-disconnect').checked = !!proxyCfg.autoDisconnectInGame;
-  $('auto-disconnect-warning').hidden = !proxyCfg.autoDisconnectInGame;
-  $('chk-bypass-game').checked = !!proxyCfg.bypassGameDomainDuringLogin;
   $('input-sub-url').value = proxyCfg.subscriptionUrl || '';
 
   renderUiState(appState.ui);
@@ -704,11 +708,7 @@ async function init() {
 
   // Toolbar bindings
   $('btn-proxy-pill').addEventListener('click', async () => {
-    const wantEnable = !appState.proxy.proxyActive;
-    const st = await api.manualSwitchProxy(wantEnable);
-    appState.proxy = st;
-    renderProxyStatus(st);
-    showToast(st.proxyActive ? T().toastProxyOn : T().toastProxyOff);
+    await api.toggleDrawer('proxy');
   });
 
   $('btn-eco-pill').addEventListener('click', async () => {
@@ -721,6 +721,7 @@ async function init() {
   $('btn-update-pill').addEventListener('click', async () => {
     if (appState.ui.drawerTab !== 'perf') await api.toggleDrawer('perf');
     renderUpdaterState(await api.getUpdaterState());
+    requestAnimationFrame(() => $('updater-status-text').scrollIntoView({ block: 'start' }));
   });
 
   $('btn-translate').addEventListener('click', async () => {
@@ -777,16 +778,9 @@ async function init() {
       appState.config.proxy.mode = mode;
       renderProxyModeSections(mode);
       const res = await api.updateProxySettings({ mode });
-      appState.proxy = res.status;
-      renderProxyStatus(res.status);
+      appState.proxy = mode === 'mihomo' ? await api.manualSwitchProxy(true) : res.status;
+      renderProxyStatus(appState.proxy);
     });
-  });
-  $('chk-auto-disconnect').addEventListener('change', (e) => {
-    $('auto-disconnect-warning').hidden = !e.target.checked;
-    api.updateProxySettings({ autoDisconnectInGame: e.target.checked });
-  });
-  $('chk-bypass-game').addEventListener('change', (e) => {
-    api.updateProxySettings({ bypassGameDomainDuringLogin: e.target.checked });
   });
   if ($('btn-reset-proxy-traffic')) {
     $('btn-reset-proxy-traffic').addEventListener('click', async () => {
@@ -811,7 +805,7 @@ async function init() {
       appState.config.proxy.selectedNode = res.selectedNode;
       $('sub-meta').textContent = T().subSuccess(res.count, res.japanCount);
       $('sub-meta').style.color = '#86efac';
-      $('proxy-error').textContent = '';
+      $('proxy-error').textContent = appState.proxy.lastError || '';
       renderNodeList();
     } catch (e) {
       const cleanMsg = String(e.message || e).replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/i, '');
@@ -838,7 +832,6 @@ async function init() {
     }
   });
   $('btn-proxy-apply-reload').addEventListener('click', async () => {
-    await api.manualSwitchProxy(true);
     await api.goHome();
   });
 

@@ -9,7 +9,7 @@ const http = require('http');
 const yaml = require('js-yaml');
 const { parseSubscriptionContent } = require('./subscription-parser');
 
-const GAME_BYPASS_RULES = 'd1yl2keu90rg3.cloudfront.net,games.mofushippo.com,*.mofushippo.com,localhost,127.0.0.1,<local>';
+const GAME_BYPASS_RULES = 'd1yl2keu90rg3.cloudfront.net,localhost,127.0.0.1,<local>';
 
 // A port is free between probing and spawn. Serialize only proxy startup so
 // another account cannot race to bind the same mixed/controller endpoints.
@@ -75,7 +75,7 @@ class ProxyManager {
     this.gameSession = null;
 
     // Runtime status
-    this.phase = 'direct'; // 'login-proxy' | 'game-direct' | 'manual-proxy' | 'direct'
+    this.phase = 'direct';
     this.proxyActive = false;
     this.lastError = '';
     this.mihomoRunning = false;
@@ -111,16 +111,13 @@ class ProxyManager {
     const totalUp = savedUp + this._unsavedUp;
     const totalDown = savedDown + this._unsavedDown;
     return {
-      mode: cfg.mode,
+      mode: cfg.mode === 'mihomo' ? 'mihomo' : 'direct',
       phase: this.phase,
       proxyActive: this.proxyActive,
       mihomoAvailable: fs.existsSync(this.mihomoExePath),
       mihomoRunning: this.mihomoRunning,
       mixedPort: this.mixedPort,
       selectedNode: cfg.selectedNode,
-      autoDisconnectInGame: cfg.autoDisconnectInGame,
-      bypassGameDomainDuringLogin: cfg.bypassGameDomainDuringLogin,
-      externalEndpoint: `${cfg.externalProtocol}://${cfg.externalHost}:${cfg.externalPort}`,
       traffic: {
         sessionUp: this.sessionUp,
         sessionDown: this.sessionDown,
@@ -232,8 +229,10 @@ class ProxyManager {
     this.lastError = '';
     this._log(`订阅解析成功：共 ${nodes.length} 个节点（日本节点 ${nodes.filter(n => n.isJapan).length} 个）`);
 
-    if (this.mihomoRunning) {
-      await this.startMihomo();
+    if (this.configStore.get().proxy.mode === 'mihomo') {
+      // Rebind the session after a subscription refresh may change the port.
+      if (this.mihomoRunning) await this.stopMihomo();
+      await this.enableLoginProxy('更新订阅');
     }
     this._emit();
     return { count: nodes.length, japanCount: nodes.filter(n => n.isJapan).length, selectedNode, nodes };
@@ -312,6 +311,7 @@ class ProxyManager {
   async _startMihomo() {
     if (this.terminated) throw new Error('账号窗口已关闭');
     const cfg = this.configStore.get().proxy;
+    if (cfg.mode !== 'mihomo') throw new Error('直连模式下不启动机场');
     if (!fs.existsSync(this.mihomoExePath)) {
       throw new Error(`未找到内置代理核心：${this.mihomoExePath}`);
     }
@@ -348,6 +348,11 @@ class ProxyManager {
       ],
       rules: [
         'DOMAIN,d1yl2keu90rg3.cloudfront.net,DIRECT',
+        'DOMAIN,localhost,DIRECT',
+        'IP-CIDR,127.0.0.0/8,DIRECT,no-resolve',
+        'IP-CIDR6,::1/128,DIRECT,no-resolve',
+        // Exact API host must precede the remaining direct game hosts.
+        'DOMAIN,games.mofushippo.com,DMM',
         'DOMAIN-SUFFIX,mofushippo.com,DIRECT',
         'MATCH,DMM'
       ]
@@ -376,6 +381,8 @@ class ProxyManager {
     child.on('exit', code => {
       if (this.mihomoProc !== child) return;
       this.mihomoRunning = false;
+      this.proxyActive = false;
+      this.phase = 'offline';
       this.mihomoProc = null;
       if (code !== null && code !== 0) {
         this._log(`mihomo 退出 (code=${code})`);
@@ -493,56 +500,54 @@ class ProxyManager {
     const cfg = this.configStore.get().proxy;
     this.lastError = '';
 
-    if (cfg.mode === 'direct') {
+    if (cfg.mode !== 'mihomo') {
       await this.switchToDirect('当前为直连模式');
       return;
     }
 
     try {
-      let proxyRules = '';
-      if (cfg.mode === 'mihomo') {
-        if (!cfg.rawProxies || cfg.rawProxies.length === 0) {
-          this.lastError = '尚未配置机场订阅节点，当前以直连打开（请在右侧“代理设置”中导入订阅）';
-          await this.switchToDirect('未配置订阅，暂用直连');
-          return;
-        }
-        if (!this.mihomoRunning) {
-          await this.startMihomo();
-        }
-        proxyRules = `http=127.0.0.1:${this.mixedPort};https=127.0.0.1:${this.mixedPort}`;
-      } else if (cfg.mode === 'external') {
-        const proto = cfg.externalProtocol === 'socks5' ? 'socks5' : 'http';
-        proxyRules = `${proto}://${cfg.externalHost}:${cfg.externalPort}`;
+      if (!cfg.rawProxies?.length) {
+        throw new Error('请导入机场订阅或选择直连');
       }
-
+      if (!this.mihomoRunning) await this.startMihomo();
+      if (this.terminated || this.configStore.get().proxy.mode !== 'mihomo') {
+        await this.stopMihomo();
+        return;
+      }
+      const proxyRules = `http=127.0.0.1:${this.mixedPort};https=127.0.0.1:${this.mixedPort}`;
       const proxyConfig = {
         mode: 'fixed_servers',
         proxyRules,
-        proxyBypassRules: cfg.bypassGameDomainDuringLogin ? GAME_BYPASS_RULES : 'localhost,127.0.0.1,<local>'
+        proxyBypassRules: GAME_BYPASS_RULES
       };
 
       if (this.terminated) return;
       await this.gameSession.setProxy(proxyConfig);
       this.proxyActive = true;
-      this.phase = reason === '手动开启代理' ? 'manual-proxy' : 'login-proxy';
+      this.phase = 'mihomo';
       this._log(`已启用代理 (${reason}): ${proxyRules}`);
       this._emit();
     } catch (e) {
       this.lastError = e.message;
       this._log(`启用代理失败: ${e.message}`);
-      await this.gameSession.setProxy({ mode: 'direct' });
+      if (this.terminated || this.configStore.get().proxy.mode !== 'mihomo') return;
+      // Keep proxy-required requests off the direct route even if startup fails.
+      await this.gameSession.setProxy({
+        mode: 'fixed_servers', proxyRules: 'http://unavailable.invalid:1',
+        proxyBypassRules: GAME_BYPASS_RULES
+      });
       this.proxyActive = false;
-      this.phase = 'direct';
+      this.phase = 'offline';
       this._emit();
     }
   }
 
-  async switchToDirect(reason = '已进入游戏') {
+  async switchToDirect(reason = '直连模式') {
     if (!this.gameSession) return;
+    this.lastError = '';
     await this.gameSession.setProxy({ mode: 'direct' });
     this.proxyActive = false;
-    this.phase = reason.includes('游戏') ? 'game-direct' : 'direct';
-    // Stop built-in mihomo when disconnecting in-game so 0 proxy process/traffic remains
+    this.phase = 'direct';
     if (this.mihomoRunning) {
       await this.stopMihomo();
     }
@@ -550,19 +555,9 @@ class ProxyManager {
     this._emit();
   }
 
-  async onGameEntered() {
-    const cfg = this.configStore.get().proxy;
-    if (cfg.autoDisconnectInGame && this.proxyActive && this.phase !== 'manual-proxy') {
-      await this.switchToDirect('检测到已进入游戏本体，自动断开代理');
-    }
-  }
-
-  async onDmmAuthDetected() {
-    const cfg = this.configStore.get().proxy;
-    if (cfg.mode !== 'direct' && !this.proxyActive) {
-      await this.enableLoginProxy('检测到 DMM 登录/鉴权页面');
-    }
-  }
+  // Compatibility hooks for the 2.2.0 core. Navigation never changes routing.
+  async onGameEntered() {}
+  async onDmmAuthDetected() {}
 
   terminate() {
     this.terminated = true;

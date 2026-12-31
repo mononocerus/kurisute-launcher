@@ -5,9 +5,7 @@ const path = require('path');
 
 const DEFAULT_CONFIG = {
   proxy: {
-    mode: 'mihomo', // 'mihomo' | 'direct'
-    autoDisconnectInGame: false,
-    bypassGameDomainDuringLogin: true,
+    mode: 'direct', // New profiles have no subscription yet.
     subscriptionUrl: '',
     selectedNode: '',
     nodes: [],

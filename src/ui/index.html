@@ -36,25 +36,17 @@
     <!-- Tab 1: Proxy & Subscription -->
     <section id="panel-proxy" class="panel hidden">
       <div class="panel-head">
-        <h3 data-i18n="proxyPanelTitle">登录代理与机场订阅</h3>
+        <h3 data-i18n="proxyPanelTitle">代理设置</h3>
         <button class="close-btn" data-close>✕</button>
       </div>
 
       <div class="card">
         <label class="field-label" data-i18n="proxyModeLabel">代理模式</label>
         <div class="radio-group" id="proxy-mode-group">
-          <label><input type="radio" name="proxyMode" value="mihomo" /> <span data-i18n="proxyModeMihomo">内置机场订阅</span></label>
+          <label><input type="radio" name="proxyMode" value="mihomo" /> <span data-i18n="proxyModeMihomo">机场</span></label>
           <label><input type="radio" name="proxyMode" value="direct" /> <span data-i18n="proxyModeDirect">直连</span></label>
         </div>
-        <label class="check-row">
-          <input type="checkbox" id="chk-auto-disconnect" aria-describedby="auto-disconnect-warning" />
-          <span data-i18n="proxyAutoDisconnect">进入游戏后自动断开代理切换为直连</span>
-        </label>
-        <div id="auto-disconnect-warning" hidden role="alert" style="color:#ffbb68;font-weight:600" data-i18n="proxyDisconnectWarning">⚠ 切换为直连可能导致游戏连接中断或战斗报错，建议关闭此选项。</div>
-        <label class="check-row">
-          <input type="checkbox" id="chk-bypass-game" />
-          <span data-i18n="proxyBypassGame">登录阶段即分流：游戏静态资源直连，省机场流量</span>
-        </label>
+        <p class="hint" data-i18n="proxyRouting"></p>
       </div>
 
       <div class="card">
@@ -220,6 +212,13 @@
           <span id="updater-ver-badge" class="badge">v1.1.3</span>
         </div>
         <div id="updater-status-text" class="hint">-</div>
+        <div id="update-notes" hidden style="margin-top:8px;font-size:13px;line-height:1.6">
+          <div class="row-between">
+            <strong id="update-notes-title"></strong>
+            <a id="update-notes-link" target="_blank" rel="noopener noreferrer" style="color:#93c5fd" data-i18n="releasePage">发布页</a>
+          </div>
+          <div id="update-notes-body" style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:12em;overflow:auto"></div>
+        </div>
         <div class="btn-row mt8">
           <button id="btn-check-update" class="secondary-btn" data-i18n="btnCheckUpdate">检查更新</button>
           <button id="btn-apply-hot-update" class="primary-btn hidden" data-i18n="btnHotUpdate">⚡ 一键热更新</button>
